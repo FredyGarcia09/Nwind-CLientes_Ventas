@@ -3,7 +3,7 @@
     ? String(window.APP_CONFIG.apiBaseUrl).replace(/\/+$/, "")
     : ((typeof API_BASE_URL === "string" && API_BASE_URL.trim())
         ? API_BASE_URL.trim().replace(/\/+$/, "")
-        : "http://localhost:5045");
+        : "https://localhost:7192");
 
     const ROLES_PERMITIDOS = ["Empleado", "Administrador"];
 
@@ -91,10 +91,13 @@
             }
 
             const rolAuth = autorizado?.rol ?? autorizado?.role ?? autorizado?.Rol ?? "";
-            const infoSpan = document.getElementById("usuarioInfo");
-            if (infoSpan) {
-                const nombre = autorizado?.nombre ?? autorizado?.email ?? "Usuario";
-                infoSpan.textContent = rolAuth ? `${nombre} (${rolAuth})` : nombre;
+            const nombreSpan = document.getElementById("usuarioNombre");
+            if (!nombreSpan) {
+                const infoSpan = document.getElementById("usuarioInfo");
+                if (infoSpan) {
+                    const nombre = autorizado?.nombre ?? autorizado?.email ?? "Usuario";
+                    infoSpan.textContent = rolAuth ? `${nombre} (${rolAuth})` : nombre;
+                }
             }
             return { ...autorizado, rol: rolAuth };
         }
@@ -482,10 +485,17 @@
         document.getElementById("formCliente")?.addEventListener("submit", guardarCliente);
         document.getElementById("inputBuscar")?.addEventListener("input", renderizarTabla);
         document.getElementById("selectEstado")?.addEventListener("change", renderizarTabla);
-        document.getElementById("btnLogout")?.addEventListener("click", cerrarSesion);
+
+        if (typeof window.inicializarLogout === "function") {
+            window.inicializarLogout();
+        } else {
+            document.getElementById("btnCerrarSesion")?.addEventListener("click", cerrarSesion);
+            document.getElementById("btnLogout")?.addEventListener("click", cerrarSesion);
+        }
 
         const sesion = await verificarAccesoPagina();
         if (sesion) {
+            document.getElementById("contenidoPrincipal")?.classList.remove("d-none");
             await cargarClientes();
         }
     });

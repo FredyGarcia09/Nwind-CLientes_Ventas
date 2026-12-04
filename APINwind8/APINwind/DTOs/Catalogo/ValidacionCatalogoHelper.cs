@@ -1,11 +1,9 @@
-using System.Text.RegularExpressions;
+using APINwind.Utils;
 
 namespace APINwind.DTOs.Catalogo
 {
     public static class ValidacionCatalogoHelper
     {
-        private static readonly Regex PatronEventoHtml = new(@"\bon\w+\s*=|javascript\s*:", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
         // Limpia espacios y bloquea etiquetas HTML o emojis antes de guardar en Northwind
         public static bool TryLimpiarTexto(
             string? entrada,
@@ -19,7 +17,21 @@ namespace APINwind.DTOs.Catalogo
             textoLimpio = null;
             mensajeError = null;
 
-            if (string.IsNullOrWhiteSpace(entrada))
+            if (entrada != null)
+            {
+                foreach (char c in entrada)
+                {
+                    if (char.IsControl(c))
+                    {
+                        mensajeError = $"El campo {nombreCampo} contiene caracteres de control no válidos.";
+                        return false;
+                    }
+                }
+            }
+
+            string limpio = SanitizerHelper.LimpiarTexto(entrada);
+
+            if (string.IsNullOrEmpty(limpio))
             {
                 if (obligatorio)
                 {
@@ -30,8 +42,6 @@ namespace APINwind.DTOs.Catalogo
                 return true;
             }
 
-            string limpio = entrada.Trim();
-
             if (limpio.Length < longitudMinima || limpio.Length > longitudMaxima)
             {
                 mensajeError = longitudMinima > 0
@@ -40,26 +50,16 @@ namespace APINwind.DTOs.Catalogo
                 return false;
             }
 
-            if (limpio.IndexOfAny(['<', '>']) >= 0 || PatronEventoHtml.IsMatch(limpio))
+            if (SanitizerHelper.ContieneHtmlOPeligroXss(limpio))
             {
                 mensajeError = $"El campo {nombreCampo} contiene caracteres o etiquetas no permitidas.";
                 return false;
             }
 
-            foreach (char c in limpio)
+            if (SanitizerHelper.ContieneEmojis(limpio))
             {
-                if (char.IsControl(c))
-                {
-                    mensajeError = $"El campo {nombreCampo} contiene caracteres de control no válidos.";
-                    return false;
-                }
-
-                // Las tablas de Northwind usan utf8mb3 y rechazan caracteres de 4 bytes como emojis
-                if (char.IsSurrogate(c))
-                {
-                    mensajeError = $"El campo {nombreCampo} contiene símbolos no soportados.";
-                    return false;
-                }
+                mensajeError = $"El campo {nombreCampo} contiene símbolos no soportados.";
+                return false;
             }
 
             textoLimpio = limpio;
@@ -69,17 +69,11 @@ namespace APINwind.DTOs.Catalogo
         // Limpia el texto de búsqueda para evitar caracteres raros en el filtro
         public static string? LimpiarFiltro(string? filtro)
         {
-            if (string.IsNullOrWhiteSpace(filtro))
-            {
-                return null;
-            }
+            string limpio = SanitizerHelper.LimpiarTexto(filtro)
+                .Replace("<", string.Empty)
+                .Replace(">", string.Empty);
 
-            string limpio = new string(filtro
-                .Trim()
-                .Where(c => !char.IsControl(c) && !char.IsSurrogate(c) && c != '<' && c != '>')
-                .ToArray());
-
-            if (string.IsNullOrWhiteSpace(limpio))
+            if (string.IsNullOrWhiteSpace(limpio) || SanitizerHelper.ContieneEmojis(limpio))
             {
                 return null;
             }

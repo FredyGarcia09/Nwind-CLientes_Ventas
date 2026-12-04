@@ -28,7 +28,7 @@ function getApiBaseUrl() {
     if (typeof API_BASE_URL === 'string' && API_BASE_URL.trim().length > 0) {
         return API_BASE_URL.replace(/\/+$/, '');
     }
-    return 'http://localhost:5045';
+    return 'https://localhost:7192';
 }
 
 // Escapa caracteres HTML para evitar XSS al renderizar texto

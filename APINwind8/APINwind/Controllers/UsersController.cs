@@ -249,6 +249,16 @@ namespace APINwind.Controllers
                 usuario.BloqueadoHasta = null;
             }
 
+            if (!string.IsNullOrWhiteSpace(usuario.CustomerId))
+            {
+                var cliente = await _context.Customers.FirstOrDefaultAsync(c => c.CustomerId == usuario.CustomerId);
+                if (cliente != null)
+                {
+                    cliente.Activo = nuevoEstado;
+                    cliente.FechaBaja = nuevoEstado ? null : (cliente.FechaBaja ?? DateTime.UtcNow);
+                }
+            }
+
             await _context.SaveChangesAsync();
 
             var usuarioDto = await ProyectarListado(_context.Usuarios.AsNoTracking().Where(u => u.Id == id))

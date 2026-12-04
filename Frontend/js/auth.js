@@ -48,7 +48,9 @@ function contieneHtmlOPeligro(texto) {
 
 // Muestra alertas seguras usando textContent (sin innerHTML con mensajes sin escapar)
 function mostrarAlertaSegura(contenedorId, mensaje, tipo = 'danger', autoCerrarMs = 0) {
-    const contenedor = document.getElementById(contenedorId);
+    const contenedor = document.getElementById(contenedorId)
+        || document.getElementById('contenedorAlertas')
+        || document.getElementById('alertaContenedor');
     if (!contenedor) return;
 
     const tiposPermitidos = ['primary', 'secondary', 'success', 'danger', 'warning', 'info', 'light', 'dark'];
@@ -160,6 +162,10 @@ function aplicarMenuPorRol(rol) {
         const enlaceProductos = navLista.querySelector('a[href="index.html"]');
         const itemProductos = enlaceProductos ? enlaceProductos.closest('.nav-item') : null;
         if (itemProductos) itemProductos.classList.add('d-none');
+
+        const enlaceClientes = navLista.querySelector('a[href="clientes.html"]');
+        const itemClientes = enlaceClientes ? enlaceClientes.closest('.nav-item') : null;
+        if (itemClientes) itemClientes.classList.add('d-none');
     }
 
     if (rol === 'Administrador' && !navLista.querySelector('a[href="usuarios.html"]')) {
@@ -245,8 +251,14 @@ async function cargarNombreUsuario() {
 
 // Configura el botón de cerrar sesión (funciona para login local y Google OAuth)
 function inicializarLogout() {
-    const btnCerrar = document.getElementById('btnCerrarSesion');
-    if (btnCerrar) {
+    const botones = [
+        document.getElementById('btnCerrarSesion'),
+        document.getElementById('btnLogout')
+    ].filter(Boolean);
+
+    botones.forEach(btnCerrar => {
+        if (btnCerrar.dataset.logoutBound === '1') return;
+        btnCerrar.dataset.logoutBound = '1';
         btnCerrar.addEventListener('click', async () => {
             btnCerrar.disabled = true;
             try {
@@ -261,7 +273,7 @@ function inicializarLogout() {
                 window.location.href = 'login.html';
             }
         });
-    }
+    });
 }
 
 let recaptchaWidgetId = null;

@@ -3,7 +3,7 @@
     ? String(window.APP_CONFIG.apiBaseUrl).replace(/\/+$/, "")
     : ((typeof API_BASE_URL === "string" && API_BASE_URL.trim())
         ? API_BASE_URL.trim().replace(/\/+$/, "")
-        : "http://localhost:5045");
+        : "https://localhost:7192");
 
     const ROLES_PERMITIDOS = ["Cliente", "Empleado", "Administrador"];
 
@@ -98,10 +98,13 @@
             }
 
             const rolAuth = autorizado?.rol ?? autorizado?.role ?? autorizado?.Rol ?? "";
-            const infoSpan = document.getElementById("usuarioInfo");
-            if (infoSpan) {
-                const nombre = autorizado?.nombre ?? autorizado?.email ?? "Usuario";
-                infoSpan.textContent = rolAuth ? `${nombre} (${rolAuth})` : nombre;
+            const nombreSpan = document.getElementById("usuarioNombre");
+            if (!nombreSpan) {
+                const infoSpan = document.getElementById("usuarioInfo");
+                if (infoSpan) {
+                    const nombre = autorizado?.nombre ?? autorizado?.email ?? "Usuario";
+                    infoSpan.textContent = rolAuth ? `${nombre} (${rolAuth})` : nombre;
+                }
             }
             return { ...autorizado, rol: rolAuth };
         }
@@ -584,10 +587,17 @@
 
         document.getElementById("btnAgregarItemVenta")?.addEventListener("click", agregarItemVenta);
         document.getElementById("formNuevaVenta")?.addEventListener("submit", enviarNuevaVenta);
-        document.getElementById("btnLogout")?.addEventListener("click", cerrarSesion);
+
+        if (typeof window.inicializarLogout === "function") {
+            window.inicializarLogout();
+        } else {
+            document.getElementById("btnCerrarSesion")?.addEventListener("click", cerrarSesion);
+            document.getElementById("btnLogout")?.addEventListener("click", cerrarSesion);
+        }
 
         usuarioActual = await verificarAccesoPagina();
         if (usuarioActual) {
+            document.getElementById("contenidoPrincipal")?.classList.remove("d-none");
             configurarVistaPorRol(usuarioActual.rol);
             await cargarVentas();
             if (esStaff(usuarioActual.rol)) {

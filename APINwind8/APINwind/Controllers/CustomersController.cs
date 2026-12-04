@@ -329,6 +329,14 @@ public class CustomersController : ControllerBase
         cliente.Activo = false;
         cliente.FechaBaja ??= DateTime.UtcNow;
 
+        var cuentasAsociadas = await _context.Usuarios
+            .Where(u => u.CustomerId == idNormalizado && u.Activo)
+            .ToListAsync();
+        foreach (var cuenta in cuentasAsociadas)
+        {
+            cuenta.Activo = false;
+        }
+
         await _context.SaveChangesAsync();
         return Ok(MapearRespuesta(cliente));
     }
@@ -351,6 +359,16 @@ public class CustomersController : ControllerBase
 
         cliente.Activo = true;
         cliente.FechaBaja = null;
+
+        var cuentasAsociadas = await _context.Usuarios
+            .Where(u => u.CustomerId == idNormalizado && !u.Activo)
+            .ToListAsync();
+        foreach (var cuenta in cuentasAsociadas)
+        {
+            cuenta.Activo = true;
+            cuenta.IntentosFallidos = 0;
+            cuenta.BloqueadoHasta = null;
+        }
 
         await _context.SaveChangesAsync();
         return Ok(MapearRespuesta(cliente));

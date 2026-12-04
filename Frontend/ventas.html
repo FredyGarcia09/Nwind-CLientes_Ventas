@@ -4,24 +4,58 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Ventas y Pedidos - Northwind</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet"
+        integrity="sha384-sRIl4kxILFvY47J16cr9ZwB07vP4J8+LH7qKQnuqkuIAvNWLzeN8tE5YBujZqJLB" crossorigin="anonymous">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+    <style>
+        body { background-color: #f2f6fc; }
+        .navbar-northwind { background-color: #1e3a5f; }
+        .navbar-brand { font-weight: 600; letter-spacing: 0.4px; }
+        .user-badge {
+            background-color: rgba(255, 255, 255, 0.14);
+            border-radius: 20px;
+            padding: 5px 14px;
+            font-size: 0.9rem;
+        }
+    </style>
 </head>
-<body class="bg-light">
-    <nav class="navbar navbar-expand-lg navbar-dark bg-dark mb-4">
+<body>
+    <nav class="navbar navbar-expand-lg navbar-dark navbar-northwind mb-4 shadow-sm">
         <div class="container">
-            <a class="navbar-brand" href="catalogo.html">Northwind</a>
-            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#menuNav">
+            <a class="navbar-brand d-flex align-items-center gap-2" href="index.html">
+                <i class="bi bi-box-seam"></i>
+                Northwind
+            </a>
+            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarContenido"
+                aria-controls="navbarContenido" aria-expanded="false" aria-label="Toggle navigation">
                 <span class="navbar-toggler-icon"></span>
             </button>
-            <div class="collapse navbar-collapse" id="menuNav">
-                <ul class="navbar-nav me-auto" id="navLinks">
-                    <li class="nav-item"><a class="nav-link" href="catalogo.html">Catálogo</a></li>
-                    <li class="nav-item" id="navClientesItem"><a class="nav-link" href="clientes.html">Clientes</a></li>
-                    <li class="nav-item"><a class="nav-link active" href="ventas.html">Ventas</a></li>
+            <div class="collapse navbar-collapse" id="navbarContenido">
+                <ul class="navbar-nav me-auto mb-2 mb-lg-0 ms-lg-3" id="navLinks">
+                    <li class="nav-item d-none" data-roles="Empleado,Administrador">
+                        <a class="nav-link" href="index.html"><i class="bi bi-table me-1"></i>Productos</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="catalogo.html"><i class="bi bi-grid me-1"></i>Catálogo</a>
+                    </li>
+                    <li class="nav-item d-none" id="navClientesItem" data-roles="Empleado,Administrador">
+                        <a class="nav-link" href="clientes.html"><i class="bi bi-people me-1"></i>Clientes</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link active" href="ventas.html"><i class="bi bi-receipt me-1"></i>Ventas</a>
+                    </li>
+                    <li class="nav-item d-none" data-roles="Administrador">
+                        <a class="nav-link" href="usuarios.html"><i class="bi bi-shield-lock me-1"></i>Usuarios</a>
+                    </li>
                 </ul>
-                <div class="d-flex align-items-center gap-2 text-white">
-                    <span id="usuarioInfo" class="small"></span>
-                    <button type="button" id="btnLogout" class="btn btn-outline-light btn-sm">Cerrar sesión</button>
+                <div class="d-flex align-items-center">
+                    <div id="usuarioInfo" class="user-badge text-light me-2 d-none">
+                        <i class="bi bi-person-circle me-1"></i>
+                        <span id="usuarioNombre"></span>
+                    </div>
+                    <button type="button" id="btnCerrarSesion" class="btn btn-outline-light btn-sm" title="Cerrar sesión">
+                        <i class="bi bi-box-arrow-right me-1"></i> Cerrar sesión
+                    </button>
                 </div>
             </div>
         </div>
@@ -30,6 +64,7 @@
     <main class="container pb-5">
         <div id="alertaContenedor" class="mb-3"></div>
 
+        <div id="contenidoPrincipal" class="d-none">
         <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
             <h1 class="h3 mb-0" id="tituloVentas">Historial de Ventas</h1>
             <button type="button" id="btnNuevaVenta" class="btn btn-success d-none" data-bs-toggle="modal" data-bs-target="#modalNuevaVenta">
@@ -57,6 +92,7 @@
                     </tbody>
                 </table>
             </div>
+        </div>
         </div>
     </main>
 
@@ -185,7 +221,9 @@
         </div>
     </div>
 
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/js/bootstrap.bundle.min.js"
+        integrity="sha384-FKyoEForCGlyvwx9Hj09JcYn3nv7wiPVlz7YYwJrWVcXK/BmnVDxM+D2scQbITxI"
+        crossorigin="anonymous"></script>
     <script src="js/config.js"></script>
     <script src="js/auth.js"></script>
     <script src="js/ventas.js"></script>
