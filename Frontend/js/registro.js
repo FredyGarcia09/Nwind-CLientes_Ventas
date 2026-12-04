@@ -210,6 +210,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     inicializarRecaptcha('captchaContainer');
     const resultado = await obtenerSesionActual();
     if (resultado.autenticado && resultado.usuario) {
-        redirigirSegunRol(resultado.usuario.rol);
+        redirigirSegunRol(resultado.usuario.rol, resultado.usuario.perfilCompleto);
     }
 });

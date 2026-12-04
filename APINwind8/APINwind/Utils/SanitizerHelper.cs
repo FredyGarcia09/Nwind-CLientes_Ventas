@@ -6,9 +6,7 @@ using System.Text.RegularExpressions;
 
 namespace APINwind.Utils
 {
-    /// <summary>
-    /// Utilidades compartidas para limpiar cadenas de entrada y detectar payloads HTML/XSS o emojis.
-    /// </summary>
+    // Utilidades para limpiar textos y detectar HTML o emojis
     public static class SanitizerHelper
     {
         private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(200);
@@ -23,9 +21,6 @@ namespace APINwind.Utils
             RegexOptions.IgnoreCase | RegexOptions.Compiled,
             RegexTimeout);
 
-        /// <summary>
-        /// Normaliza espacios en extremos y elimina caracteres de control no imprimibles.
-        /// </summary>
         public static string LimpiarTexto(string? texto)
         {
             if (string.IsNullOrWhiteSpace(texto))
@@ -35,18 +30,12 @@ namespace APINwind.Utils
             return sinControl.Trim();
         }
 
-        /// <summary>
-        /// Limpia una cadena opcional devolviendo null si queda vacía.
-        /// </summary>
         public static string? LimpiarTextoOpcional(string? texto)
         {
             var limpio = LimpiarTexto(texto);
             return string.IsNullOrEmpty(limpio) ? null : limpio;
         }
 
-        /// <summary>
-        /// Determina si una entrada contiene etiquetas HTML o patrones típicos de XSS.
-        /// </summary>
         public static bool ContieneHtmlOPeligroXss(string? texto)
         {
             if (string.IsNullOrEmpty(texto))
@@ -58,9 +47,7 @@ namespace APINwind.Utils
             return EsquemaPeligrosoRegex.IsMatch(texto) || EventoHtmlRegex.IsMatch(texto);
         }
 
-        /// <summary>
-        /// Detecta emojis mediante pares sustitutos Unicode y símbolos pictográficos (OtherSymbol).
-        /// </summary>
+        // Detecta emojis usando rangos Unicode no soportados por utf8mb3
         public static bool ContieneEmojis(string? texto)
         {
             if (string.IsNullOrEmpty(texto))
@@ -79,9 +66,7 @@ namespace APINwind.Utils
         }
     }
 
-    /// <summary>
-    /// Atributo de validación para rechazar cadenas con HTML, patrones XSS o emojis en DTOs.
-    /// </summary>
+    // Atributo para bloquear HTML, scripts o emojis en los DTOs
     [AttributeUsage(AttributeTargets.Property | AttributeTargets.Field, AllowMultiple = false)]
     public sealed class SinHtmlXssAttribute : ValidationAttribute
     {
@@ -104,9 +89,7 @@ namespace APINwind.Utils
         }
     }
 
-    /// <summary>
-    /// Atributo de validación para rechazar emojis en campos como contraseñas sin bloquear símbolos válidos.
-    /// </summary>
+    // Bloquea emojis en contraseñas sin prohibir símbolos válidos
     [AttributeUsage(AttributeTargets.Property | AttributeTargets.Field, AllowMultiple = false)]
     public sealed class SinEmojisAttribute : ValidationAttribute
     {

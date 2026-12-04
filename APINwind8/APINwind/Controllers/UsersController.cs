@@ -39,9 +39,7 @@ namespace APINwind.Controllers
             _passwordHasher = passwordHasher;
         }
 
-        /// <summary>
-        /// Lista las cuentas del sistema sin exponer PasswordHash ni Photo de Employees.
-        /// </summary>
+        // Lista cuentas sin incluir contraseñas ni fotos de empleados
         [HttpGet]
         public async Task<IActionResult> ObtenerUsuarios([FromQuery] string? rol = null)
         {
@@ -62,9 +60,6 @@ namespace APINwind.Controllers
             return Ok(usuarios);
         }
 
-        /// <summary>
-        /// Obtiene el detalle seguro de un usuario por ID.
-        /// </summary>
         [HttpGet("{id:int}")]
         public async Task<IActionResult> ObtenerUsuarioPorId(int id)
         {
@@ -79,11 +74,17 @@ namespace APINwind.Controllers
             return Ok(usuario);
         }
 
-        /// <summary>
-        /// Da de alta un Empleado en Employees y Usuarios dentro de una sola transacción.
-        /// </summary>
+        // Crea el empleado y su cuenta de usuario en una sola transacción
         [HttpPost("empleados")]
-        public async Task<IActionResult> CrearEmpleado([FromBody] CrearEmpleadoDto dto)
+        public Task<IActionResult> CrearEmpleado([FromBody] CrearEmpleadoDto dto)
+            => RegistrarPersonalAsync(dto, UsuarioCuentaService.RolEmpleado, "Empleado registrado exitosamente.");
+
+        // Un administrador también se da de alta en Employees, cambiando únicamente su rol
+        [HttpPost("administradores")]
+        public Task<IActionResult> CrearAdministrador([FromBody] CrearAdministradorDto dto)
+            => RegistrarPersonalAsync(dto, UsuarioCuentaService.RolAdministrador, "Administrador registrado exitosamente.");
+
+        private async Task<IActionResult> RegistrarPersonalAsync(CrearEmpleadoDto dto, string rol, string mensajeExito)
         {
             var firstName = SanitizerHelper.LimpiarTexto(dto.FirstName);
             var lastName = SanitizerHelper.LimpiarTexto(dto.LastName);
@@ -153,7 +154,7 @@ namespace APINwind.Controllers
                 {
                     Email = email,
                     Nombre = $"{firstName} {lastName}",
-                    Rol = UsuarioCuentaService.RolEmpleado,
+                    Rol = rol,
                     Activo = true,
                     IntentosFallidos = 0,
                     BloqueadoHasta = null,
@@ -169,63 +170,18 @@ namespace APINwind.Controllers
 
                 return CreatedAtAction(nameof(ObtenerUsuarioPorId), new { id = nuevoUsuario.Id }, new
                 {
-                    mensaje = "Empleado registrado exitosamente.",
+                    mensaje = mensajeExito,
                     usuario = MapearUsuarioListado(nuevoUsuario, nuevoEmpleado)
                 });
             }
             catch (DbUpdateException)
             {
                 await transaction.RollbackAsync();
-                return Conflict(new { mensaje = "No se pudo registrar el empleado. Verifica que el correo no esté duplicado." });
+                throw;
             }
         }
 
-        /// <summary>
-        /// Da de alta una cuenta con rol Administrador.
-        /// </summary>
-        [HttpPost("administradores")]
-        public async Task<IActionResult> CrearAdministrador([FromBody] CrearAdministradorDto dto)
-        {
-            var nombre = SanitizerHelper.LimpiarTexto(dto.Nombre);
-            var email = SanitizerHelper.LimpiarTexto(dto.Email).ToLowerInvariant();
-
-            if (nombre.Length < 3)
-            {
-                return BadRequest(new { mensaje = "Ingresa un nombre válido que empiece con una letra (no puede iniciar con números ni tener emojis)." });
-            }
-
-            var existeCorreo = await _context.Usuarios.AnyAsync(u => u.Email.ToLower() == email);
-            if (existeCorreo)
-            {
-                return Conflict(new { mensaje = "Ya existe una cuenta registrada con ese correo electrónico." });
-            }
-
-            var nuevoAdmin = new Usuario
-            {
-                Email = email,
-                Nombre = nombre,
-                Rol = UsuarioCuentaService.RolAdministrador,
-                Activo = true,
-                IntentosFallidos = 0,
-                BloqueadoHasta = null,
-                CustomerId = null,
-                EmployeeId = null
-            };
-            nuevoAdmin.PasswordHash = _passwordHasher.HashPassword(nuevoAdmin, dto.Password);
-
-            _context.Usuarios.Add(nuevoAdmin);
-            await _context.SaveChangesAsync();
-
-            return CreatedAtAction(nameof(ObtenerUsuarioPorId), new { id = nuevoAdmin.Id }, new
-            {
-                mensaje = "Administrador registrado exitosamente.",
-                usuario = MapearUsuarioListado(nuevoAdmin, null)
-            });
-        }
-
-        /// <summary>
-        /// Activa o desactiva lógicamente una cuenta (impide que el admin en sesión se desactive a sí mismo).
-        /// </summary>
+        // Activa o desactiva una cuenta evitando que el admin se desactive a sí mismo
         [HttpPatch("{id:int}/estado")]
         public async Task<IActionResult> CambiarEstado(int id, [FromBody] CambiarEstadoUsuarioDto dto)
         {
@@ -247,6 +203,7 @@ namespace APINwind.Controllers
             {
                 usuario.IntentosFallidos = 0;
                 usuario.BloqueadoHasta = null;
+                usuario.UltimoIntentoFallido = null;
             }
 
             if (!string.IsNullOrWhiteSpace(usuario.CustomerId))
@@ -271,13 +228,11 @@ namespace APINwind.Controllers
             });
         }
 
-        /// <summary>
-        /// Bloquea el borrado físico para proteger integridad histórica de Orders.
-        /// </summary>
+        // Impide eliminar usuarios físicamente para no perder el historial de pedidos
         [HttpDelete("{id:int}")]
         public IActionResult EliminarFisicamenteBloqueado(int id)
         {
-            return BadRequest(new
+            return StatusCode(StatusCodes.Status405MethodNotAllowed, new
             {
                 mensaje = "No se permite la eliminación física de usuarios ni empleados. Usa la desactivación lógica."
             });

@@ -1,8 +1,6 @@
 namespace APINwind.Utils
 {
-    /// <summary>
-    /// Expresiones regulares compartidas para mantener validación idéntica entre DTOs y Frontend.
-    /// </summary>
+    // Expresiones regulares compartidas con el frontend
     public static class ValidationPatterns
     {
         public const string ContrasenaSegura = @"^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$";

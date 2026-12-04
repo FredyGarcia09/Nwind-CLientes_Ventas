@@ -1,5 +1,5 @@
-// Clave pública del sitio para Google reCAPTCHA v2 (Northwind PW2)
-const RECAPTCHA_SITE_KEY = '6LcLvT4uAAAAAAWm3_8KF6UA8V64o7gwOKsyS2NE';
+// Clave pública para Google reCAPTCHA v2
+const RECAPTCHA_SITE_KEY = '6LdU1T4uAAAAANRejDCi8_QXfPCR_WOJBCp9RUYu';
 
 const PATRONES_VALIDACION = {
     contrasena: /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$/,
@@ -21,7 +21,6 @@ const PATRON_CORREO = PATRONES_VALIDACION.email;
 
 let usuarioSesionActual = null;
 
-// Escapa caracteres HTML para evitar XSS si se inserta texto en plantillas HTML
 function escapeHtml(texto) {
     if (texto === null || texto === undefined) return '';
     return String(texto)
@@ -32,13 +31,11 @@ function escapeHtml(texto) {
         .replace(/>/g, '&gt;');
 }
 
-// Detecta emojis pictográficos Unicode para bloquearlos en cualquier campo
 function contieneEmojis(texto) {
     if (!texto) return false;
     return PATRON_EMOJIS.test(String(texto));
 }
 
-// Detecta etiquetas HTML o patrones XSS en cadenas ingresadas por el usuario
 function contieneHtmlOPeligro(texto) {
     if (!texto) return false;
     const str = String(texto);
@@ -46,7 +43,7 @@ function contieneHtmlOPeligro(texto) {
     return /\b(javascript|vbscript)\s*:|data\s*:\s*text\/html|\bon[a-z]+\s*=/i.test(str);
 }
 
-// Muestra alertas seguras usando textContent (sin innerHTML con mensajes sin escapar)
+// Muestra una alerta usando textContent
 function mostrarAlertaSegura(contenedorId, mensaje, tipo = 'danger', autoCerrarMs = 0) {
     const contenedor = document.getElementById(contenedorId)
         || document.getElementById('contenedorAlertas')
@@ -85,7 +82,6 @@ function mostrarAlertaSegura(contenedorId, mensaje, tipo = 'danger', autoCerrarM
     }
 }
 
-// Lee de forma segura el JSON { mensaje } devuelto por la API
 async function leerMensajeError(respuesta, mensajePorDefecto = 'Ocurrió un error al procesar la solicitud.') {
     try {
         const data = await respuesta.json();
@@ -96,23 +92,24 @@ async function leerMensajeError(respuesta, mensajePorDefecto = 'Ocurrió un erro
             return data.message;
         }
     } catch {
-        // Ignorar si el cuerpo no es JSON válido
+        // Si no trae JSON válido devuelve el mensaje por defecto
     }
     return mensajePorDefecto;
 }
 
-// Devuelve la página de inicio permitida según el rol real devuelto por el servidor
-function obtenerRutaInicioPorRol(rol) {
-    if (rol === 'Cliente') return 'catalogo.html';
+function obtenerRutaInicioPorRol(rol, perfilCompleto = true) {
+    if (rol === 'Cliente') {
+        return perfilCompleto === false ? 'perfil.html?completar=1' : 'catalogo.html';
+    }
     if (rol === 'Empleado' || rol === 'Administrador') return 'index.html';
     return 'login.html';
 }
 
-function redirigirSegunRol(rol) {
-    window.location.href = obtenerRutaInicioPorRol(rol);
+function redirigirSegunRol(rol, perfilCompleto = true) {
+    window.location.href = obtenerRutaInicioPorRol(rol, perfilCompleto);
 }
 
-// Consulta la sesión real al backend (nunca confía en localStorage/sessionStorage)
+// Consulta la sesión actual directo al servidor
 async function obtenerSesionActual() {
     try {
         const respuesta = await fetch(`${API_BASE_URL}/api/Auth/me`, {
@@ -139,7 +136,6 @@ async function obtenerSesionActual() {
     }
 }
 
-// Actualiza la barra superior y oculta/muestra enlaces de menú según el rol real
 function aplicarMenuPorRol(rol) {
     const elementosConRoles = document.querySelectorAll('[data-roles]');
     elementosConRoles.forEach(el => {
@@ -166,6 +162,15 @@ function aplicarMenuPorRol(rol) {
         const enlaceClientes = navLista.querySelector('a[href="clientes.html"]');
         const itemClientes = enlaceClientes ? enlaceClientes.closest('.nav-item') : null;
         if (itemClientes) itemClientes.classList.add('d-none');
+
+        const enlaceVentas = navLista.querySelector('a[href="ventas.html"]');
+        if (enlaceVentas) {
+            enlaceVentas.textContent = '';
+            const iconoCompras = document.createElement('i');
+            iconoCompras.className = 'bi bi-bag-check me-1';
+            enlaceVentas.appendChild(iconoCompras);
+            enlaceVentas.appendChild(document.createTextNode('Mis compras'));
+        }
     }
 
     if (rol === 'Administrador' && !navLista.querySelector('a[href="usuarios.html"]')) {
@@ -184,6 +189,61 @@ function aplicarMenuPorRol(rol) {
         li.appendChild(a);
         navLista.appendChild(li);
     }
+
+    if (rol === 'Cliente' && !navLista.querySelector('a[href="perfil.html"]')) {
+        const li = document.createElement('li');
+        li.className = 'nav-item';
+
+        const a = document.createElement('a');
+        a.className = 'nav-link';
+        a.href = 'perfil.html';
+
+        const icon = document.createElement('i');
+        icon.className = 'bi bi-person-vcard me-1';
+
+        a.appendChild(icon);
+        a.appendChild(document.createTextNode('Mi perfil'));
+        li.appendChild(a);
+        navLista.appendChild(li);
+    }
+}
+
+function obtenerClaseBadgeRol(rol) {
+    if (rol === 'Administrador') return 'badge rounded-pill bg-warning text-dark ms-2';
+    if (rol === 'Empleado') return 'badge rounded-pill bg-info text-dark ms-2';
+    return 'badge rounded-pill bg-light text-dark ms-2';
+}
+
+function mostrarBannerPerfilIncompleto(usuario) {
+    if (!usuario || usuario.rol !== 'Cliente' || usuario.perfilCompleto !== false) {
+        return;
+    }
+    if (window.location.pathname.toLowerCase().endsWith('/perfil.html')) {
+        return;
+    }
+    if (document.getElementById('bannerCompletarPerfil')) {
+        return;
+    }
+
+    const contenedor = document.getElementById('contenedorAlertas') || document.getElementById('alertaContenedor');
+    if (!contenedor || !contenedor.parentElement) return;
+
+    const banner = document.createElement('div');
+    banner.id = 'bannerCompletarPerfil';
+    banner.className = 'alert alert-warning d-flex flex-wrap justify-content-between align-items-center gap-2 shadow-sm mb-3';
+    banner.setAttribute('role', 'alert');
+
+    const texto = document.createElement('span');
+    texto.textContent = 'Completa tus datos de empresa y teléfono para poder finalizar pedidos.';
+
+    const enlace = document.createElement('a');
+    enlace.href = 'perfil.html?completar=1';
+    enlace.className = 'btn btn-sm btn-warning fw-semibold';
+    enlace.textContent = 'Completar perfil';
+
+    banner.appendChild(texto);
+    banner.appendChild(enlace);
+    contenedor.parentElement.insertBefore(banner, contenedor);
 }
 
 function actualizarBarraUsuario(usuario) {
@@ -195,13 +255,40 @@ function actualizarBarraUsuario(usuario) {
         usuarioNombre.textContent = usuario.nombre || usuario.email || '';
     }
     if (usuarioInfo) {
+        let rolBadge = document.getElementById('usuarioRolBadge');
+        if (!rolBadge) {
+            rolBadge = document.createElement('span');
+            rolBadge.id = 'usuarioRolBadge';
+            usuarioInfo.appendChild(rolBadge);
+        }
+        rolBadge.className = obtenerClaseBadgeRol(usuario.rol);
+        rolBadge.textContent = usuario.rol || '';
+
+        if (usuario.rol === 'Cliente') {
+            usuarioInfo.style.cursor = 'pointer';
+            usuarioInfo.title = 'Ver o editar mi perfil';
+            if (usuarioInfo.dataset.perfilBound !== '1') {
+                usuarioInfo.dataset.perfilBound = '1';
+                usuarioInfo.addEventListener('click', () => {
+                    if (!window.location.pathname.toLowerCase().endsWith('/perfil.html')) {
+                        window.location.href = 'perfil.html';
+                    }
+                });
+            }
+        }
+
         usuarioInfo.classList.remove('d-none');
+    }
+
+    const brandLink = document.querySelector('.navbar-brand');
+    if (brandLink) {
+        brandLink.setAttribute('href', obtenerRutaInicioPorRol(usuario.rol));
     }
 
     aplicarMenuPorRol(usuario.rol);
 }
 
-// Guarda de acceso por URL: verifica sesión real y valida si el rol tiene permiso
+// Valida la sesión y revisa si el rol puede acceder a la vista
 async function verificarAccesoPorRol(rolesPermitidos = null) {
     const resultado = await obtenerSesionActual();
 
@@ -223,20 +310,19 @@ async function verificarAccesoPorRol(rolesPermitidos = null) {
             'danger'
         );
         setTimeout(() => {
-            redirigirSegunRol(usuario.rol);
+            redirigirSegunRol(usuario.rol, usuario.perfilCompleto);
         }, 900);
         return null;
     }
 
+    mostrarBannerPerfilIncompleto(usuario);
     return usuario;
 }
 
-// Alias compatible con las vistas existentes (productos.js y catalogo.js)
 async function verificarSesion(rolesPermitidos = null) {
     return verificarAccesoPorRol(rolesPermitidos);
 }
 
-// Muestra el nombre del usuario en la barra superior usando la sesión validada
 async function cargarNombreUsuario() {
     if (usuarioSesionActual) {
         actualizarBarraUsuario(usuarioSesionActual);
@@ -249,7 +335,6 @@ async function cargarNombreUsuario() {
     }
 }
 
-// Configura el botón de cerrar sesión (funciona para login local y Google OAuth)
 function inicializarLogout() {
     const botones = [
         document.getElementById('btnCerrarSesion'),
@@ -278,7 +363,7 @@ function inicializarLogout() {
 
 let recaptchaWidgetId = null;
 
-// Renderiza el widget de Google reCAPTCHA v2 de forma segura usando la Site Key central
+// Carga e inicializa el widget de reCAPTCHA v2
 function inicializarRecaptcha(containerId) {
     const intentarRender = () => {
         const contenedor = document.getElementById(containerId);
@@ -307,12 +392,20 @@ function inicializarRecaptcha(containerId) {
 
 function obtenerTokenRecaptcha() {
     if (typeof grecaptcha === 'undefined' || recaptchaWidgetId === null) return '';
-    return grecaptcha.getResponse(recaptchaWidgetId) || '';
+    try {
+        return grecaptcha.getResponse(recaptchaWidgetId) || '';
+    } catch {
+        return '';
+    }
 }
 
 function reiniciarRecaptcha() {
     if (typeof grecaptcha !== 'undefined' && recaptchaWidgetId !== null) {
-        grecaptcha.reset(recaptchaWidgetId);
+        try {
+            grecaptcha.reset(recaptchaWidgetId);
+        } catch {
+            // Ignora si el widget fue eliminado del DOM
+        }
     }
 }
 
@@ -326,7 +419,6 @@ function obtenerElementoFeedback(input) {
     return grupo ? grupo.querySelector('.invalid-feedback') : null;
 }
 
-// Marca visualmente un campo como válido, inválido o neutral (opcional vacío)
 function establecerEstadoCampo(input, errorMensaje, permitirNeutralSiVacio = false) {
     if (!input) return errorMensaje;
 
@@ -352,7 +444,6 @@ function establecerEstadoCampo(input, errorMensaje, permitirNeutralSiVacio = fal
     return null;
 }
 
-// Evalúa un campo individual contra longitudes, XSS, regex y validación extra
 function evaluarReglaCampo(regla) {
     const input = document.getElementById(regla.id);
     if (!input) return null;
@@ -402,7 +493,6 @@ function evaluarReglaCampo(regla) {
     return establecerEstadoCampo(input, null, !regla.requerido);
 }
 
-// Valida todos los campos definidos y retorna el primer mensaje de error (o null si todo es válido)
 function validarCamposTexto(reglas) {
     let primerError = null;
     for (const regla of reglas) {
@@ -414,30 +504,43 @@ function validarCamposTexto(reglas) {
     return primerError;
 }
 
-// Conecta validación en tiempo real (input y blur) para un conjunto de reglas
 function inicializarValidacionEnTiempoReal(reglas) {
     reglas.forEach(regla => {
         const input = document.getElementById(regla.id);
         if (!input) return;
 
-        const manejarEvento = () => {
+        const alEscribir = () => {
+            input.dataset.tocado = '1';
             evaluarReglaCampo(regla);
         };
 
-        input.addEventListener('input', manejarEvento);
-        input.addEventListener('change', manejarEvento);
-        input.addEventListener('blur', manejarEvento);
+        const alPerderFoco = () => {
+            if (!input.value.trim() && input.dataset.tocado !== '1') {
+                return;
+            }
+            evaluarReglaCampo(regla);
+        };
+
+        input.addEventListener('input', alEscribir);
+        input.addEventListener('change', alEscribir);
+        input.addEventListener('blur', alPerderFoco);
     });
 }
 
-// Configura validación sincronizada en tiempo real de Contraseña y Confirmar contraseña
+// Valida en conjunto la contraseña y su confirmación
 function configurarParContrasena(passwordId, confirmId) {
     const passInput = document.getElementById(passwordId);
     const confInput = document.getElementById(confirmId);
 
-    const evaluarPassword = () => {
+    const evaluarPassword = (forzarEvaluacion = true) => {
         if (!passInput) return 'La contraseña es obligatoria.';
         const val = passInput.value;
+
+        if (!forzarEvaluacion && val === '' && passInput.dataset.tocado !== '1') {
+            passInput.classList.remove('is-valid', 'is-invalid');
+            passInput.setCustomValidity('');
+            return null;
+        }
 
         if (!val) {
             return establecerEstadoCampo(passInput, 'La contraseña es obligatoria.');
@@ -494,38 +597,39 @@ function configurarParContrasena(passwordId, confirmId) {
     };
 
     if (passInput) {
-        const alCambiarPass = () => {
-            evaluarPassword();
+        const alCambiarPass = (forzar = true) => {
+            if (forzar) passInput.dataset.tocado = '1';
+            evaluarPassword(forzar);
             if (confInput && (confInput.value.length > 0 || confInput.dataset.tocado === '1')) {
                 evaluarConfirmacion(true);
             }
         };
-        passInput.addEventListener('input', alCambiarPass);
-        passInput.addEventListener('blur', alCambiarPass);
+        passInput.addEventListener('input', () => alCambiarPass(true));
+        passInput.addEventListener('change', () => alCambiarPass(true));
+        passInput.addEventListener('blur', () => alCambiarPass(false));
     }
 
     if (confInput) {
-        const alCambiarConf = () => {
-            confInput.dataset.tocado = '1';
-            evaluarConfirmacion(true);
+        const alCambiarConf = (forzar = true) => {
+            if (forzar) confInput.dataset.tocado = '1';
+            evaluarConfirmacion(forzar);
         };
-        confInput.addEventListener('input', alCambiarConf);
-        confInput.addEventListener('blur', alCambiarConf);
+        confInput.addEventListener('input', () => alCambiarConf(true));
+        confInput.addEventListener('change', () => alCambiarConf(true));
+        confInput.addEventListener('blur', () => alCambiarConf(false));
     }
 
     return {
         validar: () => {
-            const errPass = evaluarPassword();
+            const errPass = evaluarPassword(true);
             const errConf = evaluarConfirmacion(true);
             return errPass || errConf;
         }
     };
 }
 
-// Limpia estilos e indicadores de validación de un formulario o modal
-function limpiarValidacionFormulario(form) {
+function limpiarEstilosValidacion(form) {
     if (!form) return;
-    form.reset();
     form.classList.remove('was-validated');
     form.querySelectorAll('input, textarea, select').forEach(el => {
         el.classList.remove('is-valid', 'is-invalid');
@@ -536,7 +640,12 @@ function limpiarValidacionFormulario(form) {
     });
 }
 
-// Limpia solo los campos de contraseña y su validación tras un error
+function limpiarValidacionFormulario(form) {
+    if (!form) return;
+    form.reset();
+    limpiarEstilosValidacion(form);
+}
+
 function limpiarCamposContrasena(...ids) {
     ids.forEach(id => {
         const el = document.getElementById(id);

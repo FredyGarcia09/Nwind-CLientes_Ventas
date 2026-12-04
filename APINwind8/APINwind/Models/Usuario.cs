@@ -30,6 +30,8 @@ namespace APINwind.Models
 
         public DateTime? BloqueadoHasta { get; set; }
 
+        public DateTime? UltimoIntentoFallido { get; set; }
+
         [MaxLength(5)]
         public string? CustomerId { get; set; }
 

@@ -43,8 +43,7 @@ public class CustomersController : ControllerBase
             Country = c.Country,
             Phone = c.Phone,
             Fax = c.Fax,
-            Activo = c.Activo,
-            FechaBaja = c.FechaBaja
+            Activo = c.Activo
         };
     }
 
@@ -79,7 +78,7 @@ public class CustomersController : ControllerBase
         var idNormalizado = id.Trim().ToUpperInvariant();
         if (idNormalizado.Length != 5)
         {
-            return BadRequest(new { mensaje = "El CustomerId debe tener exactamente 5 caracteres." });
+            return BadRequest(new { mensaje = "La clave de cliente debe tener exactamente 5 caracteres." });
         }
 
         var rol = ObtenerRolActual();
@@ -119,50 +118,21 @@ public class CustomersController : ControllerBase
     [Authorize(Roles = "Empleado,Administrador")]
     public async Task<ActionResult<CustomerResponseDto>> PostCustomer([FromBody] CustomerCreateDto dto)
     {
-        if (!ModelState.IsValid)
-        {
-            var primerError = ModelState.Values
-                .SelectMany(v => v.Errors)
-                .Select(e => e.ErrorMessage)
-                .FirstOrDefault() ?? "Datos de cliente inválidos.";
-
-            return BadRequest(new { mensaje = primerError });
-        }
-
-        string customerId;
-        string companyName;
-        string? contactName;
-        string? contactTitle;
-        string? address;
-        string? city;
-        string? region;
-        string? postalCode;
-        string? country;
-        string? phone;
-        string? fax;
-
-        try
-        {
-            customerId = (LimpiarTexto(dto.CustomerId) ?? string.Empty).ToUpperInvariant();
-            companyName = LimpiarTexto(dto.CompanyName) ?? string.Empty;
-            contactName = LimpiarTexto(dto.ContactName);
-            contactTitle = LimpiarTexto(dto.ContactTitle);
-            address = LimpiarTexto(dto.Address);
-            city = LimpiarTexto(dto.City);
-            region = LimpiarTexto(dto.Region);
-            postalCode = LimpiarTexto(dto.PostalCode);
-            country = LimpiarTexto(dto.Country);
-            phone = LimpiarTexto(dto.Phone);
-            fax = LimpiarTexto(dto.Fax);
-        }
-        catch (ArgumentException ex)
-        {
-            return BadRequest(new { mensaje = ex.Message });
-        }
+        string customerId = (LimpiarTexto(dto.CustomerId) ?? string.Empty).ToUpperInvariant();
+        string companyName = LimpiarTexto(dto.CompanyName) ?? string.Empty;
+        string? contactName = LimpiarTexto(dto.ContactName);
+        string? contactTitle = LimpiarTexto(dto.ContactTitle);
+        string? address = LimpiarTexto(dto.Address);
+        string? city = LimpiarTexto(dto.City);
+        string? region = LimpiarTexto(dto.Region);
+        string? postalCode = LimpiarTexto(dto.PostalCode);
+        string? country = LimpiarTexto(dto.Country);
+        string? phone = LimpiarTexto(dto.Phone);
+        string? fax = LimpiarTexto(dto.Fax);
 
         if (customerId.Length != 5 || !Regex.IsMatch(customerId, "^[A-Z]{5}$"))
         {
-            return BadRequest(new { mensaje = "El CustomerId debe contener exactamente 5 letras mayúsculas." });
+            return BadRequest(new { mensaje = "La clave de cliente debe contener exactamente 5 letras mayúsculas." });
         }
 
         if (string.IsNullOrWhiteSpace(companyName))
@@ -173,7 +143,7 @@ public class CustomersController : ControllerBase
         var existeId = await _context.Customers.AnyAsync(c => c.CustomerId == customerId);
         if (existeId)
         {
-            return Conflict(new { mensaje = $"Ya existe un cliente registrado con el ID '{customerId}'." });
+            return Conflict(new { mensaje = $"Ya existe un cliente registrado con la clave '{customerId}'." });
         }
 
         var existeEmpresa = await _context.Customers
@@ -210,20 +180,10 @@ public class CustomersController : ControllerBase
     [HttpPut("{id}")]
     public async Task<ActionResult<CustomerResponseDto>> PutCustomer(string id, [FromBody] CustomerUpdateDto dto)
     {
-        if (!ModelState.IsValid)
-        {
-            var primerError = ModelState.Values
-                .SelectMany(v => v.Errors)
-                .Select(e => e.ErrorMessage)
-                .FirstOrDefault() ?? "Datos de actualización inválidos.";
-
-            return BadRequest(new { mensaje = primerError });
-        }
-
         var idNormalizado = id.Trim().ToUpperInvariant();
         if (idNormalizado.Length != 5)
         {
-            return BadRequest(new { mensaje = "El CustomerId debe tener exactamente 5 caracteres." });
+            return BadRequest(new { mensaje = "La clave de cliente debe tener exactamente 5 caracteres." });
         }
 
         var rol = ObtenerRolActual();
@@ -253,38 +213,25 @@ public class CustomersController : ControllerBase
             return NotFound(new { mensaje = "Cliente no encontrado." });
         }
 
-        string companyName;
-        string? contactName;
-        string? contactTitle;
-        string? address;
-        string? city;
-        string? region;
-        string? postalCode;
-        string? country;
-        string? phone;
-        string? fax;
-
-        try
-        {
-            companyName = LimpiarTexto(dto.CompanyName) ?? string.Empty;
-            contactName = LimpiarTexto(dto.ContactName);
-            contactTitle = LimpiarTexto(dto.ContactTitle);
-            address = LimpiarTexto(dto.Address);
-            city = LimpiarTexto(dto.City);
-            region = LimpiarTexto(dto.Region);
-            postalCode = LimpiarTexto(dto.PostalCode);
-            country = LimpiarTexto(dto.Country);
-            phone = LimpiarTexto(dto.Phone);
-            fax = LimpiarTexto(dto.Fax);
-        }
-        catch (ArgumentException ex)
-        {
-            return BadRequest(new { mensaje = ex.Message });
-        }
+        string companyName = LimpiarTexto(dto.CompanyName) ?? string.Empty;
+        string? contactName = LimpiarTexto(dto.ContactName);
+        string? contactTitle = LimpiarTexto(dto.ContactTitle);
+        string? address = LimpiarTexto(dto.Address);
+        string? city = LimpiarTexto(dto.City);
+        string? region = LimpiarTexto(dto.Region);
+        string? postalCode = LimpiarTexto(dto.PostalCode);
+        string? country = LimpiarTexto(dto.Country);
+        string? phone = LimpiarTexto(dto.Phone);
+        string? fax = LimpiarTexto(dto.Fax);
 
         if (string.IsNullOrWhiteSpace(companyName))
         {
             return BadRequest(new { mensaje = "El nombre de la empresa es obligatorio." });
+        }
+
+        if (string.Equals(rol, "Cliente", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(phone))
+        {
+            return BadRequest(new { mensaje = "El teléfono de contacto es obligatorio." });
         }
 
         var duplicadaEmpresa = await _context.Customers
@@ -317,7 +264,7 @@ public class CustomersController : ControllerBase
         var idNormalizado = id.Trim().ToUpperInvariant();
         if (idNormalizado.Length != 5)
         {
-            return BadRequest(new { mensaje = "El CustomerId debe tener exactamente 5 caracteres." });
+            return BadRequest(new { mensaje = "La clave de cliente debe tener exactamente 5 caracteres." });
         }
 
         var cliente = await _context.Customers.FirstOrDefaultAsync(c => c.CustomerId == idNormalizado);
@@ -348,7 +295,7 @@ public class CustomersController : ControllerBase
         var idNormalizado = id.Trim().ToUpperInvariant();
         if (idNormalizado.Length != 5)
         {
-            return BadRequest(new { mensaje = "El CustomerId debe tener exactamente 5 caracteres." });
+            return BadRequest(new { mensaje = "La clave de cliente debe tener exactamente 5 caracteres." });
         }
 
         var cliente = await _context.Customers.FirstOrDefaultAsync(c => c.CustomerId == idNormalizado);
@@ -368,6 +315,7 @@ public class CustomersController : ControllerBase
             cuenta.Activo = true;
             cuenta.IntentosFallidos = 0;
             cuenta.BloqueadoHasta = null;
+            cuenta.UltimoIntentoFallido = null;
         }
 
         await _context.SaveChangesAsync();
@@ -378,7 +326,7 @@ public class CustomersController : ControllerBase
     [Authorize(Roles = "Empleado,Administrador")]
     public async Task<ActionResult<CustomerResponseDto>> DeleteCustomer(string id)
     {
-        // El borrado físico está prohibido para preservar pedidos históricos en Orders; se aplica baja lógica.
+        // Baja lógica en lugar de borrado físico para conservar el historial de pedidos
         return await DarBajaLogica(id);
     }
 }

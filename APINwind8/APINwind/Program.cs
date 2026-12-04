@@ -3,12 +3,14 @@ using System.Linq;
 using System.Security.Claims;
 using System.Threading.Tasks;
 using APINwind.Data;
+using APINwind.Middleware;
 using APINwind.Models;
 using APINwind.Services;
+using APINwind.Utils;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Google;
-using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -18,6 +20,13 @@ var builder = WebApplication.CreateBuilder(args);
 
 var originOptions = new FrontendOriginOptions(builder.Configuration);
 builder.Services.AddSingleton(originOptions);
+
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost;
+    options.KnownNetworks.Clear();
+    options.KnownProxies.Clear();
+});
 
 builder.Services.AddDbContext<ContextoBD>(options =>
     options.UseMySql(builder.Configuration.GetConnectionString("ConexionNwind"),
@@ -38,14 +47,13 @@ builder.Services.AddControllers()
         {
             var primerError = context.ModelState.Values
                 .SelectMany(v => v.Errors)
+                .Where(e => e.Exception == null && !MensajesError.EsMensajeTecnicoFramework(e.ErrorMessage))
                 .Select(e => e.ErrorMessage)
-                .FirstOrDefault(m => !string.IsNullOrWhiteSpace(m));
+                .FirstOrDefault();
 
-            if (string.IsNullOrWhiteSpace(primerError) ||
-                primerError.Contains("JSON", StringComparison.OrdinalIgnoreCase) ||
-                primerError.Contains("dto field is required", StringComparison.OrdinalIgnoreCase))
+            if (string.IsNullOrWhiteSpace(primerError))
             {
-                primerError = "La solicitud contiene datos inválidos o un formato JSON incorrecto.";
+                primerError = MensajesError.DatosInvalidos;
             }
 
             return new BadRequestObjectResult(new { mensaje = primerError });
@@ -61,7 +69,7 @@ builder.Services.AddAuthentication("cookie")
         o.Cookie.SecurePolicy = CookieSecurePolicy.Always;
         o.Cookie.HttpOnly = true;
 
-        // Verificar en BD que el usuario siga activo en cada petición con sesión abierta
+        // Valida en cada petición que la cuenta siga activa en BD
         o.Events.OnValidatePrincipal = async context =>
         {
             var cuentaService = context.HttpContext.RequestServices.GetRequiredService<UsuarioCuentaService>();
@@ -83,7 +91,7 @@ builder.Services.AddAuthentication("cookie")
             }
         };
 
-        // Devolver códigos HTTP y formato { "mensaje": "..." } en llamadas a la API
+        // En rutas de API devuelve 401 en JSON en vez de redirigir
         o.Events.OnRedirectToLogin = async context =>
         {
             if (EsPeticionApiOJson(context.Request))
@@ -97,7 +105,7 @@ builder.Services.AddAuthentication("cookie")
                 }
 
                 context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-                await context.Response.WriteAsJsonAsync(new { mensaje = "Debes iniciar sesión para continuar." });
+                await context.Response.WriteAsJsonAsync(new { mensaje = MensajesError.NoAutenticado });
                 return;
             }
 
@@ -109,7 +117,7 @@ builder.Services.AddAuthentication("cookie")
             if (EsPeticionApiOJson(context.Request))
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                await context.Response.WriteAsJsonAsync(new { mensaje = "No tienes permisos para realizar esta acción." });
+                await context.Response.WriteAsJsonAsync(new { mensaje = MensajesError.SinPermisos });
                 return;
             }
 
@@ -119,8 +127,10 @@ builder.Services.AddAuthentication("cookie")
     .AddGoogle(googleOptions =>
     {
         googleOptions.SignInScheme = "cookie";
-        googleOptions.ClientId = builder.Configuration["Authentication:Google:ClientId"]!;
-        googleOptions.ClientSecret = builder.Configuration["Authentication:Google:ClientSecret"]!;
+        googleOptions.ClientId = builder.Configuration["Authentication:Google:ClientId"]
+            ?? throw new InvalidOperationException("Falta configurar Authentication:Google:ClientId.");
+        googleOptions.ClientSecret = builder.Configuration["Authentication:Google:ClientSecret"]
+            ?? throw new InvalidOperationException("Falta configurar Authentication:Google:ClientSecret.");
         googleOptions.SaveTokens = false;
 
         googleOptions.Scope.Clear();
@@ -135,13 +145,16 @@ builder.Services.AddAuthentication("cookie")
         {
             OnTicketReceived = async context =>
             {
+                var destinoLogin = originOptions.ValidarReturnUrl(context.Properties?.RedirectUri)
+                    ?? originOptions.DefaultLoginUrl;
+
                 var email = context.Principal?.FindFirst(ClaimTypes.Email)?.Value;
                 var nombre = context.Principal?.FindFirst(ClaimTypes.Name)?.Value;
 
                 if (string.IsNullOrWhiteSpace(email))
                 {
                     var msg = Uri.EscapeDataString("Google no proporcionó un correo electrónico válido.");
-                    context.Response.Redirect($"{originOptions.DefaultLoginUrl}?error={msg}");
+                    context.Response.Redirect($"{destinoLogin}?error={msg}");
                     context.HandleResponse();
                     return;
                 }
@@ -152,7 +165,7 @@ builder.Services.AddAuthentication("cookie")
                 if (usuario == null)
                 {
                     var msg = Uri.EscapeDataString(error ?? "Tu cuenta se encuentra desactivada. Contacta al administrador.");
-                    context.Response.Redirect($"{originOptions.DefaultLoginUrl}?error={msg}");
+                    context.Response.Redirect($"{destinoLogin}?error={msg}");
                     context.HandleResponse();
                     return;
                 }
@@ -161,8 +174,14 @@ builder.Services.AddAuthentication("cookie")
             },
             OnRemoteFailure = context =>
             {
+                var logger = context.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>()
+                    .CreateLogger("GoogleOAuth");
+                logger.LogWarning(context.Failure, "Error en el inicio de sesión con Google.");
+
+                var destinoLogin = originOptions.ValidarReturnUrl(context.Properties?.RedirectUri)
+                    ?? originOptions.DefaultLoginUrl;
                 var msg = Uri.EscapeDataString("No se pudo completar el inicio de sesión con Google.");
-                context.Response.Redirect($"{originOptions.DefaultLoginUrl}?error={msg}");
+                context.Response.Redirect($"{destinoLogin}?error={msg}");
                 context.HandleResponse();
                 return Task.CompletedTask;
             }
@@ -203,7 +222,7 @@ builder.Services.AddAuthorization(options =>
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
-// Lista blanca de orígenes permitidos en CORS con credenciales
+// Orígenes permitidos en CORS con envío de cookies
 builder.Services.AddCors(options =>
 {
     options.AddDefaultPolicy(policy =>
@@ -217,43 +236,9 @@ builder.Services.AddCors(options =>
 
 var app = builder.Build();
 
-// Manejo global de excepciones sin exponer stack traces ni detalles internos de BD
-app.UseExceptionHandler(errorApp =>
-{
-    errorApp.Run(async context =>
-    {
-        AplicarCabecerasSeguridad(context.Response);
+app.UseForwardedHeaders();
 
-        var exceptionFeature = context.Features.Get<IExceptionHandlerFeature>();
-        var error = exceptionFeature?.Error;
-        var logger = context.RequestServices.GetRequiredService<ILoggerFactory>()
-            .CreateLogger("GlobalExceptionHandler");
-
-        if (error != null)
-        {
-            logger.LogError(error, "Excepción no controlada en {Method} {Path}", context.Request.Method, context.Request.Path);
-        }
-
-        context.Response.ContentType = "application/json; charset=utf-8";
-
-        if (error is BadHttpRequestException)
-        {
-            context.Response.StatusCode = StatusCodes.Status400BadRequest;
-            await context.Response.WriteAsJsonAsync(new { mensaje = "La solicitud contiene datos o formato JSON inválido." });
-            return;
-        }
-
-        context.Response.StatusCode = StatusCodes.Status500InternalServerError;
-        await context.Response.WriteAsJsonAsync(new { mensaje = "Ocurrió un error interno al procesar la solicitud." });
-    });
-});
-
-// Cabeceras anti-clickjacking y de protección de tipo de contenido
-app.Use(async (context, next) =>
-{
-    AplicarCabecerasSeguridad(context.Response);
-    await next();
-});
+app.UseMiddleware<ExceptionMiddleware>();
 
 if (app.Environment.IsDevelopment())
 {
@@ -272,17 +257,8 @@ app.MapControllers();
 
 app.Run();
 
-static void AplicarCabecerasSeguridad(HttpResponse response)
-{
-    response.Headers["X-Frame-Options"] = "DENY";
-    response.Headers["Content-Security-Policy"] = "frame-ancestors 'none'";
-    response.Headers["X-Content-Type-Options"] = "nosniff";
-}
-
 static bool EsPeticionApiOJson(HttpRequest request)
 {
     return request.Path.StartsWithSegments("/api") ||
-           request.Path.StartsWithSegments("/auth/GoogleOAuth/response") ||
-           request.Path.StartsWithSegments("/auth/GoogleOAuth/usuario") ||
-           request.Path.StartsWithSegments("/auth/GoogleOAuth/nombre");
+           request.Path.StartsWithSegments("/auth");
 }

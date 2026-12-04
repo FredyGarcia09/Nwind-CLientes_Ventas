@@ -8,6 +8,8 @@
     const ROLES_PERMITIDOS = ["Empleado", "Administrador"];
 
     let clientesCache = [];
+    const mapaClientes = new Map();
+    let tablaClientes = null;
     let modalInstancia = null;
 
     function escaparHtmlFallback(valor) {
@@ -26,13 +28,13 @@
         return escaparHtmlFallback(valor);
     }
 
-    function mostrarAlerta(mensaje, tipo = "danger") {
+    function mostrarAlerta(mensaje, tipo = "danger", contenedorId = "alertaContenedor") {
         if (typeof window.mostrarAlertaSegura === "function") {
-            window.mostrarAlertaSegura("alertaContenedor", mensaje, tipo);
+            window.mostrarAlertaSegura(contenedorId, mensaje, tipo);
             return;
         }
 
-        const contenedor = document.getElementById("alertaContenedor");
+        const contenedor = document.getElementById(contenedorId) || document.getElementById("alertaContenedor");
         if (!contenedor) {
             return;
         }
@@ -159,7 +161,7 @@
 
         if (modo === "crear") {
             if (!/^[A-Z]{5}$/.test(customerId)) {
-                return { error: "El Customer ID debe tener exactamente 5 letras (A-Z)." };
+                return { error: "La clave de cliente debe tener exactamente 5 letras (A-Z)." };
             }
         }
 
@@ -169,10 +171,10 @@
 
         const limites = [
             { valor: contactName, max: 30, nombre: "Contacto" },
-            { valor: contactTitle, max: 30, nombre: "Cargo de contacto" },
+            { valor: contactTitle, max: 30, nombre: "Puesto" },
             { valor: address, max: 60, nombre: "Dirección" },
             { valor: city, max: 15, nombre: "Ciudad" },
-            { valor: region, max: 15, nombre: "Región" },
+            { valor: region, max: 15, nombre: "Estado / Región" },
             { valor: postalCode, max: 10, nombre: "Código postal" },
             { valor: country, max: 15, nombre: "País" },
             { valor: phone, max: 24, nombre: "Teléfono" },
@@ -182,6 +184,13 @@
         for (const campo of limites) {
             if (campo.valor.length > campo.max) {
                 return { error: `${campo.nombre} excede el máximo de ${campo.max} caracteres.` };
+            }
+        }
+
+        if (typeof window.contieneEmojis === "function" && typeof window.contieneHtmlOPeligro === "function") {
+            const camposTexto = [companyName, ...limites.map(c => c.valor)];
+            if (camposTexto.some(val => window.contieneEmojis(val) || window.contieneHtmlOPeligro(val))) {
+                return { error: "No se permiten emojis ni caracteres o patrones HTML en los campos del cliente." };
             }
         }
 
@@ -206,118 +215,84 @@
     }
 
     function renderizarTabla() {
-        const tbody = document.getElementById("tablaClientesBody");
-        if (!tbody) {
-            return;
-        }
-
-        const textoBusqueda = (document.getElementById("inputBuscar")?.value || "").trim().toLowerCase();
-        const filtroEstado = document.getElementById("selectEstado")?.value || "todos";
-
-        const filtrados = clientesCache.filter((c) => {
-            const activo = Boolean(c.activo ?? c.Activo ?? true);
-            if (filtroEstado === "activos" && !activo) {
-                return false;
-            }
-            if (filtroEstado === "baja" && activo) {
-                return false;
-            }
-
-            if (!textoBusqueda) {
-                return true;
-            }
-
-            const id = String(c.customerId ?? c.CustomerId ?? "").toLowerCase();
-            const empresa = String(c.companyName ?? c.CompanyName ?? "").toLowerCase();
-            const contacto = String(c.contactName ?? c.ContactName ?? "").toLowerCase();
-            const ciudad = String(c.city ?? c.City ?? "").toLowerCase();
-            const pais = String(c.country ?? c.Country ?? "").toLowerCase();
-
-            return id.includes(textoBusqueda)
-                || empresa.includes(textoBusqueda)
-                || contacto.includes(textoBusqueda)
-                || ciudad.includes(textoBusqueda)
-                || pais.includes(textoBusqueda);
+        tablaClientes = actualizarOCrearDataTable(tablaClientes, "#tablaClientes", {
+            entidad: "clientes",
+            data: clientesCache,
+            createdRow: (tr, c) => {
+                if (!Boolean(c.activo ?? c.Activo ?? true)) {
+                    tr.classList.add("table-secondary");
+                }
+            },
+            columns: [
+                {
+                    title: "ID",
+                    data: c => String(c.customerId ?? c.CustomerId ?? ""),
+                    render: (valor, type) => type === "display"
+                        ? `<span class="fw-semibold">${escapeTexto(valor)}</span>`
+                        : valor
+                },
+                {
+                    title: "Empresa",
+                    data: c => String(c.companyName ?? c.CompanyName ?? "").trim() || "Sin empresa (pendiente)",
+                    render: (valor, type) => type === "display" ? escapeTexto(valor) : valor
+                },
+                {
+                    title: "Contacto",
+                    data: c => String(c.contactName ?? c.ContactName ?? "").trim() || "—",
+                    render: (valor, type) => type === "display" ? escapeTexto(valor) : valor
+                },
+                {
+                    title: "Ciudad / País",
+                    data: c => {
+                        const ciudad = String(c.city ?? c.City ?? "").trim();
+                        const pais = String(c.country ?? c.Country ?? "").trim();
+                        return [ciudad, pais].filter(Boolean).join(", ") || "—";
+                    },
+                    render: (valor, type) => type === "display" ? escapeTexto(valor) : valor
+                },
+                {
+                    title: "Teléfono",
+                    data: c => String(c.phone ?? c.Phone ?? "").trim() || "—",
+                    render: (valor, type) => type === "display" ? escapeTexto(valor) : valor
+                },
+                {
+                    title: "Estado",
+                    data: c => Boolean(c.activo ?? c.Activo ?? true) ? "Activo" : "Dado de baja",
+                    filtroOpciones: ["Activo", "Dado de baja"],
+                    render: (valor, type) => {
+                        if (type !== "display") return valor;
+                        const clase = valor === "Activo" ? "bg-success" : "bg-danger";
+                        return `<span class="badge ${clase}">${valor}</span>`;
+                    }
+                },
+                {
+                    title: "Acciones",
+                    data: null,
+                    orderable: false,
+                    searchable: false,
+                    className: "text-end",
+                    render: (data, type, row) => {
+                        const id = escapeTexto(String(row.customerId ?? row.CustomerId ?? ""));
+                        const activo = Boolean(row.activo ?? row.Activo ?? true);
+                        const btnEstado = activo
+                            ? `<button type="button" class="btn btn-outline-danger btn-estado-cliente" data-id="${id}" title="Dar de baja">
+                                   <i class="bi bi-slash-circle"></i>
+                               </button>`
+                            : `<button type="button" class="btn btn-outline-success btn-estado-cliente" data-id="${id}" title="Reactivar">
+                                   <i class="bi bi-arrow-counterclockwise"></i>
+                               </button>`;
+                        return `
+                            <div class="btn-group btn-group-sm" role="group">
+                                <button type="button" class="btn btn-outline-primary btn-editar-cliente" data-id="${id}" title="Editar">
+                                    <i class="bi bi-pencil-square"></i>
+                                </button>
+                                ${btnEstado}
+                            </div>
+                        `;
+                    }
+                }
+            ]
         });
-
-        tbody.innerHTML = "";
-
-        if (filtrados.length === 0) {
-            const tr = document.createElement("tr");
-            const td = document.createElement("td");
-            td.colSpan = 7;
-            td.className = "text-center text-muted py-4";
-            td.textContent = "No se encontraron clientes con los filtros seleccionados.";
-            tr.appendChild(td);
-            tbody.appendChild(tr);
-            return;
-        }
-
-        for (const c of filtrados) {
-            const id = String(c.customerId ?? c.CustomerId ?? "");
-            const empresa = String(c.companyName ?? c.CompanyName ?? "");
-            const contacto = String(c.contactName ?? c.ContactName ?? "—");
-            const ciudad = String(c.city ?? c.City ?? "");
-            const pais = String(c.country ?? c.Country ?? "");
-            const ubicacion = [ciudad, pais].filter(Boolean).join(", ") || "—";
-            const telefono = String(c.phone ?? c.Phone ?? "—");
-            const activo = Boolean(c.activo ?? c.Activo ?? true);
-
-            const tr = document.createElement("tr");
-            if (!activo) {
-                tr.classList.add("table-secondary");
-            }
-
-            const tdId = document.createElement("td");
-            tdId.className = "fw-semibold";
-            tdId.textContent = id;
-
-            const tdEmpresa = document.createElement("td");
-            tdEmpresa.textContent = empresa;
-
-            const tdContacto = document.createElement("td");
-            tdContacto.textContent = contacto;
-
-            const tdUbicacion = document.createElement("td");
-            tdUbicacion.textContent = ubicacion;
-
-            const tdTelefono = document.createElement("td");
-            tdTelefono.textContent = telefono;
-
-            const tdEstado = document.createElement("td");
-            const badge = document.createElement("span");
-            badge.className = activo ? "badge bg-success" : "badge bg-danger";
-            badge.textContent = activo ? "Activo" : "Dado de baja";
-            tdEstado.appendChild(badge);
-
-            const tdAcciones = document.createElement("td");
-            tdAcciones.className = "text-end";
-
-            const btnEditar = document.createElement("button");
-            btnEditar.type = "button";
-            btnEditar.className = "btn btn-sm btn-outline-primary me-1";
-            btnEditar.textContent = "Editar";
-            btnEditar.addEventListener("click", () => abrirModalEditar(c));
-
-            const btnEstado = document.createElement("button");
-            btnEstado.type = "button";
-            btnEstado.className = activo ? "btn btn-sm btn-outline-danger" : "btn btn-sm btn-outline-success";
-            btnEstado.textContent = activo ? "Dar de baja" : "Reactivar";
-            btnEstado.addEventListener("click", () => cambiarEstadoCliente(id, activo));
-
-            tdAcciones.appendChild(btnEditar);
-            tdAcciones.appendChild(btnEstado);
-
-            tr.appendChild(tdId);
-            tr.appendChild(tdEmpresa);
-            tr.appendChild(tdContacto);
-            tr.appendChild(tdUbicacion);
-            tr.appendChild(tdTelefono);
-            tr.appendChild(tdEstado);
-            tr.appendChild(tdAcciones);
-
-            tbody.appendChild(tr);
-        }
     }
 
     async function cargarClientes() {
@@ -334,6 +309,11 @@
             }
 
             clientesCache = await resp.json();
+            mapaClientes.clear();
+            for (const c of clientesCache) {
+                const id = String(c.customerId ?? c.CustomerId ?? "").toUpperCase();
+                if (id) mapaClientes.set(id, c);
+            }
             renderizarTabla();
         } catch {
             mostrarAlerta("Error de conexión al consultar los clientes.", "danger");
@@ -341,6 +321,8 @@
     }
 
     function prepararModalNuevo() {
+        const alertaModal = document.getElementById("alertaModalCliente");
+        if (alertaModal) alertaModal.textContent = "";
         document.getElementById("modoEdicion").value = "crear";
         document.getElementById("modalClienteTitulo").textContent = "Nuevo Cliente";
 
@@ -361,6 +343,8 @@
     }
 
     function abrirModalEditar(cliente) {
+        const alertaModal = document.getElementById("alertaModalCliente");
+        if (alertaModal) alertaModal.textContent = "";
         document.getElementById("modoEdicion").value = "editar";
         document.getElementById("modalClienteTitulo").textContent = "Editar Cliente";
 
@@ -389,7 +373,7 @@
 
         const validacion = obtenerDatosFormulario();
         if (validacion.error) {
-            mostrarAlerta(validacion.error, "warning");
+            mostrarAlerta(validacion.error, "warning", "alertaModalCliente");
             return;
         }
 
@@ -409,7 +393,7 @@
 
             if (!resp.ok) {
                 const msg = await leerMensajeError(resp, "No se pudo guardar el cliente.");
-                mostrarAlerta(msg, "danger");
+                mostrarAlerta(msg, "danger", "alertaModalCliente");
                 return;
             }
 
@@ -423,7 +407,7 @@
             );
             await cargarClientes();
         } catch {
-            mostrarAlerta("Error de conexión al guardar el cliente.", "danger");
+            mostrarAlerta("Error de conexión al guardar el cliente.", "danger", "alertaModalCliente");
         }
     }
 
@@ -483,8 +467,24 @@
 
         document.getElementById("btnNuevoCliente")?.addEventListener("click", prepararModalNuevo);
         document.getElementById("formCliente")?.addEventListener("submit", guardarCliente);
-        document.getElementById("inputBuscar")?.addEventListener("input", renderizarTabla);
-        document.getElementById("selectEstado")?.addEventListener("change", renderizarTabla);
+        document.getElementById("tablaClientes")?.addEventListener("click", event => {
+            const btnEditar = event.target.closest(".btn-editar-cliente");
+            if (btnEditar) {
+                const cliente = mapaClientes.get(String(btnEditar.dataset.id || "").toUpperCase());
+                if (cliente) abrirModalEditar(cliente);
+                return;
+            }
+
+            const btnEstado = event.target.closest(".btn-estado-cliente");
+            if (btnEstado) {
+                const id = String(btnEstado.dataset.id || "").toUpperCase();
+                const cliente = mapaClientes.get(id);
+                if (cliente) {
+                    const activo = Boolean(cliente.activo ?? cliente.Activo ?? true);
+                    cambiarEstadoCliente(id, activo);
+                }
+            }
+        });
 
         if (typeof window.inicializarLogout === "function") {
             window.inicializarLogout();

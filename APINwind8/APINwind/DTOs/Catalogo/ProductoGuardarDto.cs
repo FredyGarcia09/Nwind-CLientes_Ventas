@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using APINwind.Utils;
 
 namespace APINwind.DTOs.Catalogo
 {
@@ -6,6 +7,7 @@ namespace APINwind.DTOs.Catalogo
     {
         [Required(ErrorMessage = "El nombre del producto es obligatorio.")]
         [StringLength(40, MinimumLength = 3, ErrorMessage = "El nombre del producto debe tener entre 3 y 40 caracteres.")]
+        [SinHtmlXss]
         public string ProductName { get; set; } = string.Empty;
 
         [Range(1, int.MaxValue, ErrorMessage = "El proveedor seleccionado no es válido.")]
@@ -15,6 +17,7 @@ namespace APINwind.DTOs.Catalogo
         public int? CategoryId { get; set; }
 
         [StringLength(20, ErrorMessage = "La cantidad por unidad no puede superar los 20 caracteres.")]
+        [SinHtmlXss]
         public string? QuantityPerUnit { get; set; }
 
         [Range(typeof(decimal), "0", "999999999999999", ErrorMessage = "El precio unitario debe ser mayor o igual a 0.")]

@@ -131,6 +131,11 @@
                             <i class="bi bi-shield-lock me-1"></i>Usuarios
                         </a>
                     </li>
+                    <li class="nav-item d-none" data-roles="Cliente">
+                        <a class="nav-link" href="perfil.html">
+                            <i class="bi bi-person-vcard me-1"></i>Mi perfil
+                        </a>
+                    </li>
                 </ul>
 
                 <div class="d-flex align-items-center gap-2">
@@ -221,9 +226,9 @@
                                 <thead class="table-light">
                                     <tr>
                                         <th>Producto</th>
-                                        <th class="text-end">Precio Ref.</th>
+                                        <th class="text-end">Precio</th>
                                         <th class="text-end" style="width: 120px;">Cantidad</th>
-                                        <th class="text-end">Subtotal Ref.</th>
+                                        <th class="text-end">Subtotal</th>
                                         <th class="text-end">Quitar</th>
                                     </tr>
                                 </thead>
@@ -235,13 +240,12 @@
                             </table>
                         </div>
 
-                        <div class="d-flex justify-content-between align-items-center mb-3">
-                            <span class="text-secondary small">Nota: el precio final y el stock se validan en el servidor.</span>
-                            <strong class="fs-6">Subtotal referencial: <span id="subtotalCarrito">$0.00</span></strong>
+                        <div class="d-flex justify-content-end align-items-center mb-3">
+                            <strong class="fs-6">Total: <span id="subtotalCarrito">$0.00</span></strong>
                         </div>
 
                         <div id="bloqueClienteVenta" class="mb-3 d-none">
-                            <label for="selectClienteCarrito" class="form-label">Cliente Activo*</label>
+                            <label for="selectClienteCarrito" class="form-label">Cliente *</label>
                             <select id="selectClienteCarrito" class="form-select">
                                 <option value="">Selecciona un cliente activo...</option>
                             </select>
@@ -249,26 +253,32 @@
 
                         <div class="row g-2">
                             <div class="col-md-6">
-                                <label for="shipNameCarrito" class="form-label">Destinatario (ShipName)</label>
+                                <label for="shipNameCarrito" class="form-label">Destinatario</label>
                                 <input type="text" id="shipNameCarrito" class="form-control form-control-sm" maxlength="40">
                             </div>
                             <div class="col-md-6">
+                                <label for="selectShipperCarrito" class="form-label">Paquetería</label>
+                                <select id="selectShipperCarrito" class="form-select form-select-sm">
+                                    <option value="">Sin preferencia</option>
+                                </select>
+                            </div>
+                            <div class="col-md-8">
                                 <label for="shipAddressCarrito" class="form-label">Dirección de envío</label>
                                 <input type="text" id="shipAddressCarrito" class="form-control form-control-sm" maxlength="60">
                             </div>
-                            <div class="col-md-3">
+                            <div class="col-md-4">
+                                <label for="shipPostalCodeCarrito" class="form-label">Código postal</label>
+                                <input type="text" id="shipPostalCodeCarrito" class="form-control form-control-sm" maxlength="10">
+                            </div>
+                            <div class="col-md-4">
                                 <label for="shipCityCarrito" class="form-label">Ciudad</label>
                                 <input type="text" id="shipCityCarrito" class="form-control form-control-sm" maxlength="15">
                             </div>
-                            <div class="col-md-3">
-                                <label for="shipRegionCarrito" class="form-label">Región</label>
+                            <div class="col-md-4">
+                                <label for="shipRegionCarrito" class="form-label">Estado / Región</label>
                                 <input type="text" id="shipRegionCarrito" class="form-control form-control-sm" maxlength="15">
                             </div>
-                            <div class="col-md-3">
-                                <label for="shipPostalCodeCarrito" class="form-label">C.P.</label>
-                                <input type="text" id="shipPostalCodeCarrito" class="form-control form-control-sm" maxlength="10">
-                            </div>
-                            <div class="col-md-3">
+                            <div class="col-md-4">
                                 <label for="shipCountryCarrito" class="form-label">País</label>
                                 <input type="text" id="shipCountryCarrito" class="form-control form-control-sm" maxlength="15">
                             </div>

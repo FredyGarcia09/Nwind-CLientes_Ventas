@@ -1,0 +1,935 @@
+================================================================================
+GUÍA DE ESTUDIO 03: AUTENTICACIÓN LOCAL, GOOGLE OAUTH, CAPTCHA, COOKIES Y BLOQUEO
+Proyecto: Tienda Northwind (APINwind)
+================================================================================
+
+PROPÓSITO DE ESTE DOCUMENTO:
+Documenta línea por línea todo el subsistema de identidad y autenticación:
+1) Configuración de Cookie `NWindAPI.auth` y validación en tiempo real (`OnValidatePrincipal`).
+2) Registro local de clientes (`POST /api/Auth/register`), hasheo PBKDF2 con `PasswordHasher<Usuario>`.
+3) Login local (`POST /api/Auth/login`) con bloqueo tras 3 intentos fallidos por 15 minutos,
+   reinicio automático de intentos sueltos tras 15 minutos (`UltimoIntentoFallido`) y cabeceras no-cache.
+4) Flujo completo de Google OAuth 2.0 (`GoogleOAuthController` + `AddGoogle` en `Program.cs`) y
+   creación automática de ficha `Customer` para usuarios nuevos de Google (onboarding).
+5) Servicio `CaptchaService` (reCAPTCHA v2 / Turnstile).
+6) Servicio `UsuarioCuentaService` y DTOs (`LoginDto`, `RegisterClienteDto`, `UsuarioActualDto`).
+
+================================================================================
+1. CONFIGURACIÓN DE COOKIE Y GOOGLE OAUTH EN PROGRAM.CS
+================================================================================
+
+Ubicación: `APINwind8/APINwind/Program.cs` (Líneas 63-190)
+
+1.1 Propiedades de la cookie `NWindAPI.auth` (Líneas 64-71):
+- `o.Cookie.Name = "NWindAPI.auth"`: Nombre físico de la cookie en el navegador.
+- `o.Cookie.SameSite = SameSiteMode.None`: OBLIGATORIO cuando frontend (`tiendanorthwind.lol`)
+  y backend (`api.tiendanorthwind.lol`) están en subdominios/orígenes distintos (o puertos
+  distintos en local `localhost:5500` vs `localhost:7192`). Sin `SameSite=None`, el navegador
+  NO enviaría la cookie en peticiones `fetch(..., { credentials: 'include' })` cross-origin.
+- `o.Cookie.SecurePolicy = CookieSecurePolicy.Always`: La especificación moderna de navegadores
+  rechaza `SameSite=None` si no va acompañado del atributo `Secure` (solo viajar por HTTPS).
+  Nota: `localhost` en HTTPS (`https://localhost:7192`) también cumple con `Secure`.
+- `o.Cookie.HttpOnly = true`: JavaScript (`document.cookie`) NO puede leer ni robar la cookie;
+  mitiga secuestro de sesión vía XSS.
+
+1.2 Evento `OnValidatePrincipal` (Líneas 73-92):
+Se ejecuta EN CADA PETICIÓN autenticada que llega con la cookie `NWindAPI.auth`:
+1) Llama a `cuentaService.ObtenerUsuarioDesdeClaimsAsync(context.Principal)` (consulta fresca a BD).
+2) Si `usuario == null` -> `context.RejectPrincipal()` + `SignOutAsync("cookie")`.
+3) Llama a `cuentaService.ValidarEstadoActivoAsync(usuario)` (verifica `usuario.Activo` Y también
+   que su registro asociado en `customers.Activo` sea `true` si tiene `CustomerId`).
+4) Si un Admin desactivó la cuenta (o dio de baja al cliente) MIENTRAS el usuario tenía sesión
+   abierta, en su siguiente petición el sistema lo expulsa inmediatamente, guarda el motivo en
+   `context.HttpContext.Items["CuentaDesactivada"]`, rechaza el principal y borra la cookie.
+
+1.3 Eventos `OnRedirectToLogin` y `OnRedirectToAccessDenied` (Líneas 95-125):
+Por defecto CookieAuthentication redirige (HTTP 302) a `/Account/Login`, lo cual rompería un
+`fetch` de SPA devolviendo HTML 404. Por eso `EsPeticionApiOJson(context.Request)` (L260-264)
+comprueba si el path empieza con `/api` o `/auth`:
+- Si es `/api` o `/auth` y existe `Items["CuentaDesactivada"]` -> responde JSON **403 Forbidden** `{ mensaje }`.
+- Si no está autenticado -> JSON **401 Unauthorized** `{ mensaje: "Debes iniciar sesión para continuar." }`.
+- Si no tiene rol permitido (`OnRedirectToAccessDenied`) -> JSON **403 Forbidden** `{ mensaje: "No tienes permisos para realizar esta acción." }`.
+
+1.4 Flujo de `.AddGoogle(...)` (Líneas 127-189):
+- `googleOptions.SignInScheme = "cookie"`: Indica que al terminar OAuth, ASP.NET firme la sesión
+  en nuestro esquema `"cookie"` (`NWindAPI.auth`).
+- `SaveTokens = false`: No guardamos los access/refresh tokens de Google en la cookie para mantenerla ligera y segura.
+- `Scope.Clear()` y solo `"profile"` + `"email"`: Principio de mínimo privilegio; no pedimos contactos ni Drive.
+- `CallbackPath = "/signin-google"`: Ruta interna que el middleware de Google escucha cuando Google
+  redirige de vuelta tras autorizar (`https://api.tiendanorthwind.lol/signin-google`). NO es un Controller;
+  lo maneja el middleware `AuthenticationMiddleware`.
+- `OnTicketReceived`:
+  1. Valida `RedirectUri` con `originOptions.ValidarReturnUrl(...) ?? originOptions.DefaultLoginUrl`.
+  2. Extrae `ClaimTypes.Email` y `ClaimTypes.Name`. Si falta email -> redirige a `?error=...` y llama `context.HandleResponse()`.
+  3. Llama a `cuentaService.ObtenerORegistrarUsuarioGoogleAsync(email, nombre)`.
+  4. Si `usuario == null` (cuenta desactivada o cliente dado de baja) -> redirige al login con `?error=...` y corta respuesta con `context.HandleResponse()`.
+  5. Si es válido -> REEMPLAZA `context.Principal = UsuarioCuentaService.ConstruirPrincipal(usuario)`
+     para que la cookie contenga NUESTROS claims internos (`NameIdentifier` = `Usuario.Id`, `Role` = `Usuario.Rol`, `CustomerId`, `EmployeeId`), y no los claims crudos de Google.
+- `OnRemoteFailure`: Si el usuario cancela en Google o falla OAuth, loguea warning y redirige a
+  `${destinoLogin}?error=No%20se%20pudo%20completar...`, evitando mostrar la pantalla blanca de excepción del servidor.
+
+
+================================================================================
+2. CONTROLADOR DE AUTENTICACIÓN LOCAL: CONTROLLERS/AUTHCONTROLLER.CS
+================================================================================
+
+Archivo: APINwind8/APINwind/Controllers/AuthController.cs (Líneas 1-303 COMPLETO)
+```csharp
+using System;
+using System.Threading.Tasks;
+using APINwind.Data;
+using APINwind.DTOs.Auth;
+using APINwind.Models;
+using APINwind.Services;
+using APINwind.Utils;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace APINwind.Controllers
+{
+    [Route("api/[controller]")]
+    [ApiController]
+    public class AuthController : ControllerBase
+    {
+        private const int MaxIntentosFallidos = 3;
+        private const int MinutosBloqueo = 15;
+
+        private readonly ContextoBD _context;
+        private readonly IPasswordHasher<Usuario> _passwordHasher;
+        private readonly ICaptchaService _captchaService;
+        private readonly UsuarioCuentaService _cuentaService;
+
+        public AuthController(
+            ContextoBD context,
+            IPasswordHasher<Usuario> passwordHasher,
+            ICaptchaService captchaService,
+            UsuarioCuentaService cuentaService)
+        {
+            _context = context;
+            _passwordHasher = passwordHasher;
+            _captchaService = captchaService;
+            _cuentaService = cuentaService;
+        }
+
+        // Registra un cliente nuevo con rol Cliente y crea su ficha en Customers
+        [HttpPost("register")]
+        public async Task<IActionResult> Register([FromBody] RegisterClienteDto dto)
+        {
+            var captchaValido = await _captchaService.ValidarTokenAsync(
+                dto.CaptchaToken,
+                HttpContext.Connection.RemoteIpAddress?.ToString(),
+                HttpContext.RequestAborted);
+
+            if (!captchaValido)
+            {
+                return BadRequest(new { mensaje = "La verificación de Captcha no es válida o expiró." });
+            }
+
+            var nombre = SanitizerHelper.LimpiarTexto(dto.Nombre);
+            var email = SanitizerHelper.LimpiarTexto(dto.Email).ToLowerInvariant();
+            var companyName = SanitizerHelper.LimpiarTexto(dto.CompanyName);
+            var phone = SanitizerHelper.LimpiarTexto(dto.Phone);
+
+            if (nombre.Length < 3 || companyName.Length < 2 || phone.Length != 10)
+            {
+                return BadRequest(new { mensaje = "Verifica que tu nombre, empresa y teléfono de 10 números estén completos y sean válidos." });
+            }
+
+            var contactName = SanitizerHelper.LimpiarTextoOpcional(dto.ContactName);
+            if (string.IsNullOrEmpty(contactName))
+            {
+                contactName = nombre.Length > 30 ? nombre.Substring(0, 30) : nombre;
+            }
+
+            var existeCorreo = await _context.Usuarios.AnyAsync(u => u.Email.ToLower() == email);
+            if (existeCorreo)
+            {
+                return Conflict(new { mensaje = "Ya existe una cuenta registrada con ese correo electrónico." });
+            }
+
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var customerId = await _cuentaService.GenerarCustomerIdUnicoAsync();
+
+                var nuevoCliente = new Customer
+                {
+                    CustomerId = customerId,
+                    CompanyName = companyName,
+                    ContactName = contactName,
+                    ContactTitle = SanitizerHelper.LimpiarTextoOpcional(dto.ContactTitle),
+                    Address = SanitizerHelper.LimpiarTextoOpcional(dto.Address),
+                    City = SanitizerHelper.LimpiarTextoOpcional(dto.City),
+                    Region = SanitizerHelper.LimpiarTextoOpcional(dto.Region),
+                    PostalCode = SanitizerHelper.LimpiarTextoOpcional(dto.PostalCode),
+                    Country = SanitizerHelper.LimpiarTextoOpcional(dto.Country),
+                    Phone = phone,
+                    Fax = null,
+                    Activo = true,
+                    FechaBaja = null
+                };
+
+                _context.Customers.Add(nuevoCliente);
+                await _context.SaveChangesAsync();
+
+                var nuevoUsuario = new Usuario
+                {
+                    Email = email,
+                    Nombre = nombre,
+                    Rol = UsuarioCuentaService.RolCliente,
+                    Activo = true,
+                    IntentosFallidos = 0,
+                    BloqueadoHasta = null,
+                    CustomerId = customerId,
+                    EmployeeId = null
+                };
+                nuevoUsuario.PasswordHash = _passwordHasher.HashPassword(nuevoUsuario, dto.Password);
+
+                _context.Usuarios.Add(nuevoUsuario);
+                await _context.SaveChangesAsync();
+
+                await transaction.CommitAsync();
+
+                return StatusCode(StatusCodes.Status201Created, new AuthRespuestaDto
+                {
+                    Mensaje = "Cuenta registrada exitosamente. Ya puedes iniciar sesión.",
+                    Usuario = UsuarioCuentaService.MapearUsuarioActual(nuevoUsuario)
+                });
+            }
+            catch (DbUpdateException)
+            {
+                await transaction.RollbackAsync();
+                throw;
+            }
+        }
+
+        // Inicia sesión validando captcha, estado activo y límite de intentos
+        [HttpPost("login")]
+        public async Task<IActionResult> Login([FromBody] LoginDto dto)
+        {
+            AplicarCabecerasNoCache();
+
+            var captchaValido = await _captchaService.ValidarTokenAsync(
+                dto.CaptchaToken,
+                HttpContext.Connection.RemoteIpAddress?.ToString(),
+                HttpContext.RequestAborted);
+
+            if (!captchaValido)
+            {
+                await HttpContext.SignOutAsync("cookie");
+                return BadRequest(new
+                {
+                    mensaje = "La verificación de Captcha no es válida o expiró.",
+                    limpiar = true
+                });
+            }
+
+            var email = SanitizerHelper.LimpiarTexto(dto.Email).ToLowerInvariant();
+            var usuario = await _context.Usuarios.FirstOrDefaultAsync(u => u.Email.ToLower() == email);
+
+            if (usuario == null)
+            {
+                await HttpContext.SignOutAsync("cookie");
+                return Unauthorized(new
+                {
+                    mensaje = "Correo o contraseña incorrectos.",
+                    limpiar = true,
+                    bloqueada = false
+                });
+            }
+
+            var errorEstado = await _cuentaService.ValidarEstadoActivoAsync(usuario);
+            if (errorEstado != null)
+            {
+                await HttpContext.SignOutAsync("cookie");
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    mensaje = errorEstado,
+                    limpiar = true,
+                    bloqueada = false
+                });
+            }
+
+            var ahora = DateTime.UtcNow;
+            if (usuario.BloqueadoHasta.HasValue)
+            {
+                if (usuario.BloqueadoHasta.Value > ahora)
+                {
+                    await HttpContext.SignOutAsync("cookie");
+                    var minutosRestantes = (int)Math.Ceiling((usuario.BloqueadoHasta.Value - ahora).TotalMinutes);
+                    return StatusCode(StatusCodes.Status423Locked, new
+                    {
+                        mensaje = $"Cuenta bloqueada temporalmente por superar los {MaxIntentosFallidos} intentos fallidos. Intenta nuevamente en {minutosRestantes} minuto(s).",
+                        limpiar = true,
+                        bloqueada = true
+                    });
+                }
+
+                // Si el bloqueo ya venció, reinicia el contador de intentos
+                usuario.IntentosFallidos = 0;
+                usuario.BloqueadoHasta = null;
+                usuario.UltimoIntentoFallido = null;
+            }
+            else if (usuario.IntentosFallidos > 0 &&
+                     usuario.UltimoIntentoFallido.HasValue &&
+                     (ahora - usuario.UltimoIntentoFallido.Value).TotalMinutes >= MinutosBloqueo)
+            {
+                // Si pasaron más de 15 minutos desde el último fallo, reinicia intentos sueltos
+                usuario.IntentosFallidos = 0;
+                usuario.UltimoIntentoFallido = null;
+            }
+
+            var verificacion = string.IsNullOrEmpty(usuario.PasswordHash)
+                ? PasswordVerificationResult.Failed
+                : _passwordHasher.VerifyHashedPassword(usuario, usuario.PasswordHash, dto.Password);
+
+            if (verificacion == PasswordVerificationResult.Failed)
+            {
+                await HttpContext.SignOutAsync("cookie");
+                usuario.IntentosFallidos += 1;
+                usuario.UltimoIntentoFallido = ahora;
+
+                if (usuario.IntentosFallidos >= MaxIntentosFallidos)
+                {
+                    usuario.BloqueadoHasta = ahora.AddMinutes(MinutosBloqueo);
+                    await _context.SaveChangesAsync();
+
+                    return StatusCode(StatusCodes.Status423Locked, new
+                    {
+                        mensaje = $"Has superado el máximo de {MaxIntentosFallidos} intentos fallidos. Tu cuenta quedó bloqueada por {MinutosBloqueo} minutos.",
+                        limpiar = true,
+                        bloqueada = true
+                    });
+                }
+
+                await _context.SaveChangesAsync();
+                var restantes = MaxIntentosFallidos - usuario.IntentosFallidos;
+                var mensajeError = $"Correo o contraseña incorrectos. Te quedan {restantes} intento(s).";
+
+                return Unauthorized(new
+                {
+                    mensaje = mensajeError,
+                    limpiar = true,
+                    bloqueada = false
+                });
+            }
+
+            if (verificacion == PasswordVerificationResult.SuccessRehashNeeded)
+            {
+                usuario.PasswordHash = _passwordHasher.HashPassword(usuario, dto.Password);
+            }
+
+            usuario.IntentosFallidos = 0;
+            usuario.BloqueadoHasta = null;
+            usuario.UltimoIntentoFallido = null;
+            await _context.SaveChangesAsync();
+
+            var principal = UsuarioCuentaService.ConstruirPrincipal(usuario);
+            await HttpContext.SignInAsync("cookie", principal, new AuthenticationProperties
+            {
+                IsPersistent = true,
+                ExpiresUtc = DateTimeOffset.UtcNow.AddHours(8)
+            });
+
+            return Ok(new AuthRespuestaDto
+            {
+                Mensaje = "Inicio de sesión exitoso.",
+                Usuario = await _cuentaService.ConstruirUsuarioActualAsync(usuario)
+            });
+        }
+
+        private void AplicarCabecerasNoCache()
+        {
+            Response.Headers.CacheControl = "no-store, no-cache";
+            Response.Headers.Pragma = "no-cache";
+        }
+
+        // Devuelve la sesión actual verificando que la cuenta siga activa
+        [Authorize(Policy = "loggedIn")]
+        [HttpGet("me")]
+        public async Task<IActionResult> Me()
+        {
+            var usuario = await _cuentaService.ObtenerUsuarioDesdeClaimsAsync(User);
+            if (usuario == null)
+            {
+                await HttpContext.SignOutAsync("cookie");
+                return Unauthorized(new { mensaje = "La sesión no es válida." });
+            }
+
+            var errorEstado = await _cuentaService.ValidarEstadoActivoAsync(usuario);
+            if (errorEstado != null)
+            {
+                await HttpContext.SignOutAsync("cookie");
+                return StatusCode(StatusCodes.Status403Forbidden, new { mensaje = errorEstado });
+            }
+
+            return Ok(await _cuentaService.ConstruirUsuarioActualAsync(usuario));
+        }
+
+        [HttpPost("logout")]
+        public async Task<IActionResult> Logout()
+        {
+            await HttpContext.SignOutAsync("cookie");
+            return Ok(new { mensaje = "Sesión cerrada correctamente." });
+        }
+    }
+}
+```
+
+ANÁLISIS DETALLADO DE `AuthController`:
+1. En `Register`:
+   - El servidor SIEMPRE fuerza `Rol = UsuarioCuentaService.RolCliente` (L106). Aunque el cliente mande `"rol": "Administrador"` en el JSON, se ignora porque `RegisterClienteDto` ni siquiera expone propiedad `Rol`.
+   - Transacción atómica (`BeginTransactionAsync`, L77-130): primero crea el registro en `Customers` con un `CustomerId` aleatorio único de 5 letras mayúsculas; luego crea el `Usuario` vinculado con ese `CustomerId` y `EmployeeId = null`. Si falla el segundo `SaveChangesAsync`, el `RollbackAsync()` evita dejar un `Customer` huérfano sin cuenta `Usuario`.
+   - `ContactName` opcional (L65-69): si viene vacío, toma el nombre del usuario recortado a 30 chars (máximo de `customers.ContactName`).
+2. En `Login`:
+   - `AplicarCabecerasNoCache()` (L137): evita que el navegador o proxies guarden credenciales/respuestas de login en caché (`Cache-Control: no-store, no-cache`, `Pragma: no-cache`).
+   - Cada rama de error ejecuta `await HttpContext.SignOutAsync("cookie")` para no dejar residuos de sesión anterior si alguien intenta cambiar de cuenta y falla.
+   - Lógica de bloqueo exacta:
+     * `BloqueadoHasta > ahora` -> **423 Locked** con `minutosRestantes = Math.Ceiling(...)`, sin verificar siquiera la contraseña (protege CPU de ataques de fuerza bruta contra PBKDF2).
+     * Si `BloqueadoHasta <= ahora` -> el bloqueo ya expiró, reinicia los 3 campos (`IntentosFallidos = 0`, `BloqueadoHasta = null`, `UltimoIntentoFallido = null`).
+     * Si no estaba bloqueado, pero tenía intentos previos (1 o 2) y ya pasaron `>= 15 minutos` desde `UltimoIntentoFallido` -> también se reinician los intentos sueltos a 0.
+     * Si la cuenta se creó solo con Google (`PasswordHash == null`), la línea 209 asigna `PasswordVerificationResult.Failed` directamente.
+     * Al fallo #3 (`IntentosFallidos >= 3`), fija `BloqueadoHasta = ahora.AddMinutes(15)` y responde **423 Locked**; en fallos 1 y 2 responde **401 Unauthorized** indicando intentos restantes.
+     * En éxito, verifica `SuccessRehashNeeded` (permite migrar hashes antiguos si cambia el factor de trabajo de Identity), limpia contadores de bloqueo y emite la cookie persistente por **8 horas** (`IsPersistent = true, ExpiresUtc = DateTimeOffset.UtcNow.AddHours(8)`).
+
+
+================================================================================
+3. CONTROLADOR GOOGLE OAUTH: CONTROLLERS/GOOGLEOAUTHCONTROLLER.CS
+================================================================================
+
+Archivo: APINwind8/APINwind/Controllers/GoogleOAuthController.cs (Líneas 1-119 COMPLETO)
+```csharp
+using System.Threading.Tasks;
+using APINwind.Models;
+using APINwind.Services;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.WebUtilities;
+
+namespace APINwind.Controllers
+{
+    [Route("auth/[controller]")]
+    [ApiController]
+    public class GoogleOAuthController : ControllerBase
+    {
+        private readonly FrontendOriginOptions _frontendOrigins;
+        private readonly UsuarioCuentaService _cuentaService;
+        private readonly ICaptchaService _captchaService;
+
+        public GoogleOAuthController(
+            FrontendOriginOptions frontendOrigins,
+            UsuarioCuentaService cuentaService,
+            ICaptchaService captchaService)
+        {
+            _frontendOrigins = frontendOrigins;
+            _cuentaService = cuentaService;
+            _captchaService = captchaService;
+        }
+
+        // Valida el captcha y la URL de retorno antes de redirigir a Google
+        [HttpGet("google")]
+        public async Task<IActionResult> GoogleLogin([FromQuery] string? returnUrl, [FromQuery] string? captchaToken)
+        {
+            var destinoSeguro = _frontendOrigins.ValidarReturnUrl(returnUrl)
+                ?? _frontendOrigins.DefaultLoginUrl;
+
+            var captchaValido = await _captchaService.ValidarTokenAsync(
+                captchaToken,
+                HttpContext.Connection.RemoteIpAddress?.ToString(),
+                HttpContext.RequestAborted);
+
+            if (!captchaValido)
+            {
+                var urlError = QueryHelpers.AddQueryString(
+                    destinoSeguro,
+                    "error",
+                    "Completa la verificación \"No soy un robot\" antes de continuar con Google.");
+                return Redirect(urlError);
+            }
+
+            var properties = new AuthenticationProperties
+            {
+                RedirectUri = destinoSeguro
+            };
+
+            return Challenge(properties, "Google");
+        }
+
+        // Devuelve los datos del usuario si la sesión sigue activa
+        [HttpGet("response")]
+        public async Task<IActionResult> GoogleResponse()
+        {
+            var (usuario, errorResult) = await ObtenerUsuarioActivoOErrorAsync();
+            if (errorResult != null)
+            {
+                return errorResult;
+            }
+
+            return Ok(await _cuentaService.ConstruirUsuarioActualAsync(usuario!));
+        }
+
+        [HttpGet("usuario")]
+        [HttpGet("nombre")]
+        public async Task<IActionResult> ObtenerNombreUsuario()
+        {
+            var (usuario, errorResult) = await ObtenerUsuarioActivoOErrorAsync();
+            if (errorResult != null)
+            {
+                return errorResult;
+            }
+
+            return Ok(new
+            {
+                nombre = usuario!.Nombre
+            });
+        }
+
+        // Cierra la sesión y redirige solo a una URL permitida
+        [HttpGet("logout")]
+        public async Task<IActionResult> Logout([FromQuery] string? returnUrl)
+        {
+            await HttpContext.SignOutAsync("cookie");
+
+            var destinoSeguro = _frontendOrigins.ValidarReturnUrl(returnUrl)
+                ?? _frontendOrigins.DefaultLoginUrl;
+
+            return Redirect(destinoSeguro);
+        }
+
+        private async Task<(Usuario? Usuario, IActionResult? ErrorResult)> ObtenerUsuarioActivoOErrorAsync()
+        {
+            var usuario = await _cuentaService.ObtenerUsuarioDesdeClaimsAsync(User);
+            if (usuario == null)
+            {
+                return (null, Unauthorized(new
+                {
+                    mensaje = "No hay una sesión activa."
+                }));
+            }
+
+            var errorEstado = await _cuentaService.ValidarEstadoActivoAsync(usuario);
+            if (errorEstado != null)
+            {
+                await HttpContext.SignOutAsync("cookie");
+                return (null, StatusCode(403, new { mensaje = errorEstado }));
+            }
+
+            return (usuario, null);
+        }
+    }
+}
+```
+FLUJO PASO A PASO DE GOOGLE OAUTH (7 SALTOS HTTP):
+1. El usuario resuelve el reCAPTCHA en `login.html` y hace clic en "Iniciar sesión con Google".
+2. `login.js` navega (`window.location.href`) a:
+   `GET https://api.tiendanorthwind.lol/auth/GoogleOAuth/google?returnUrl=...&captchaToken=...`
+   (Aquí fue donde en IIS producción aumentamos `maxQueryString="8192"` porque `captchaToken` mide más de 1,800-2,000 caracteres).
+3. `GoogleLogin` valida `returnUrl` (anti-Open Redirect) y verifica `captchaToken` contra Google API.
+4. Si todo es válido, `return Challenge(properties, "Google")` responde 302 hacia `accounts.google.com/o/oauth2/v2/auth` con `client_id`, `scope=profile email`, `state` (cifrado con `RedirectUri`) y `redirect_uri=https://api.tiendanorthwind.lol/signin-google`.
+5. El usuario elige su cuenta Google; Google redirige a `https://api.tiendanorthwind.lol/signin-google?code=...&state=...`.
+6. El middleware `.AddGoogle` de ASP.NET intercambia el `code` en el servidor (`https://oauth2.googleapis.com/token`), ejecuta `OnTicketReceived`, llama a `ObtenerORegistrarUsuarioGoogleAsync` (crea `Customer` + `Usuario` si es primera vez), construye nuestro `ClaimsPrincipal`, emite la cookie `NWindAPI.auth` y redirige a `destinoSeguro` (`login.html`).
+7. Al cargar `login.html`, `login.js` llama `obtenerSesionActual()` (`GET /api/Auth/me` con cookie), ve `perfilCompleto === false` si falta empresa/teléfono, y redirige a `perfil.html?completar=1` (o a `catalogo.html` / `index.html` si ya está completo).
+
+
+================================================================================
+4. SERVICIOS: CAPTCHASERVICE.CS Y USUARIOCUENTASERVICE.CS
+================================================================================
+
+4.1 Services/CaptchaService.cs (Líneas 1-106 COMPLETO)
+--------------------------------------------------------------------------------
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Net.Http;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+
+namespace APINwind.Services
+{
+    public interface ICaptchaService
+    {
+        Task<bool> ValidarTokenAsync(string? token, string? remoteIp, CancellationToken cancellationToken = default);
+    }
+
+    // Valida tokens de Captcha con Google reCAPTCHA v2 o Cloudflare Turnstile
+    public class CaptchaService : ICaptchaService
+    {
+        private const string ReCaptchaVerifyUrl = "https://www.google.com/recaptcha/api/siteverify";
+        private const string TurnstileVerifyUrl = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
+
+        private readonly IHttpClientFactory _httpClientFactory;
+        private readonly IConfiguration _configuration;
+        private readonly ILogger<CaptchaService> _logger;
+
+        public CaptchaService(
+            IHttpClientFactory httpClientFactory,
+            IConfiguration configuration,
+            ILogger<CaptchaService> logger)
+        {
+            _httpClientFactory = httpClientFactory;
+            _configuration = configuration;
+            _logger = logger;
+        }
+
+        public async Task<bool> ValidarTokenAsync(string? token, string? remoteIp, CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(token))
+                return false;
+
+            var secretKey = _configuration["Captcha:SecretKey"];
+            if (string.IsNullOrWhiteSpace(secretKey))
+            {
+                _logger.LogWarning("No se configuró Captcha:SecretKey en la aplicación.");
+                return false;
+            }
+
+            var verifyUrl = ObtenerUrlVerificacion();
+
+            try
+            {
+                var campos = new List<KeyValuePair<string, string>>
+                {
+                    new("secret", secretKey),
+                    new("response", token.Trim())
+                };
+
+                if (!string.IsNullOrWhiteSpace(remoteIp))
+                {
+                    campos.Add(new("remoteip", remoteIp));
+                }
+
+                var cliente = _httpClientFactory.CreateClient("Captcha");
+                using var contenido = new FormUrlEncodedContent(campos);
+                using var respuesta = await cliente.PostAsync(verifyUrl, contenido, cancellationToken);
+
+                if (!respuesta.IsSuccessStatusCode)
+                {
+                    _logger.LogWarning("El proveedor de Captcha respondió con estado HTTP {StatusCode}.", (int)respuesta.StatusCode);
+                    return false;
+                }
+
+                var json = await respuesta.Content.ReadAsStringAsync(cancellationToken);
+                var resultado = JsonSerializer.Deserialize<CaptchaVerifyResponse>(json);
+
+                return resultado?.Success == true;
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+            {
+                _logger.LogWarning(ex, "Error al validar el token de Captcha contra el proveedor.");
+                return false;
+            }
+        }
+
+        private string ObtenerUrlVerificacion()
+        {
+            var customUrl = _configuration["Captcha:VerifyUrl"];
+            if (!string.IsNullOrWhiteSpace(customUrl))
+                return customUrl;
+
+            var provider = _configuration["Captcha:Provider"];
+            if (string.Equals(provider, "Turnstile", StringComparison.OrdinalIgnoreCase))
+                return TurnstileVerifyUrl;
+
+            return ReCaptchaVerifyUrl;
+        }
+
+        private sealed class CaptchaVerifyResponse
+        {
+            [JsonPropertyName("success")]
+            public bool Success { get; set; }
+        }
+    }
+}
+```
+
+4.2 Services/UsuarioCuentaService.cs (Líneas 1-244 COMPLETO)
+--------------------------------------------------------------------------------
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Threading.Tasks;
+using APINwind.Data;
+using APINwind.DTOs.Auth;
+using APINwind.Models;
+using APINwind.Utils;
+using Microsoft.EntityFrameworkCore;
+
+namespace APINwind.Services
+{
+    // Operaciones compartidas de cuentas, claims y verificación de clientes
+    public class UsuarioCuentaService
+    {
+        public const string RolCliente = "Cliente";
+        public const string RolEmpleado = "Empleado";
+        public const string RolAdministrador = "Administrador";
+
+        private readonly ContextoBD _context;
+
+        public UsuarioCuentaService(ContextoBD context)
+        {
+            _context = context;
+        }
+
+        public async Task<string> GenerarCustomerIdUnicoAsync()
+        {
+            const string alfabeto = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+            for (var intento = 0; intento < 30; intento++)
+            {
+                var buffer = new char[5];
+                for (var i = 0; i < buffer.Length; i++)
+                {
+                    buffer[i] = alfabeto[RandomNumberGenerator.GetInt32(alfabeto.Length)];
+                }
+
+                var candidato = new string(buffer);
+                var existe = await _context.Customers.AnyAsync(c => c.CustomerId == candidato);
+                if (!existe)
+                {
+                    return candidato;
+                }
+            }
+
+            throw new InvalidOperationException("No fue posible generar un identificador único de cliente.");
+        }
+
+        public async Task<string?> ValidarEstadoActivoAsync(Usuario usuario)
+        {
+            if (!usuario.Activo)
+            {
+                return "Tu cuenta se encuentra desactivada. Contacta al administrador.";
+            }
+
+            if (!string.IsNullOrEmpty(usuario.CustomerId))
+            {
+                var clienteActivo = await _context.Customers
+                    .AsNoTracking()
+                    .Where(c => c.CustomerId == usuario.CustomerId)
+                    .Select(c => (bool?)c.Activo)
+                    .FirstOrDefaultAsync();
+
+                if (clienteActivo == false)
+                {
+                    return "Tu cuenta de cliente se encuentra dada de baja. Contacta al administrador.";
+                }
+            }
+
+            return null;
+        }
+
+        public async Task<Usuario?> ObtenerUsuarioDesdeClaimsAsync(ClaimsPrincipal? principal)
+        {
+            if (principal == null)
+                return null;
+
+            var idClaim = principal.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (int.TryParse(idClaim, out var userId))
+            {
+                return await _context.Usuarios.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId);
+            }
+
+            var emailClaim = principal.FindFirstValue(ClaimTypes.Email)?.Trim().ToLowerInvariant();
+            if (!string.IsNullOrEmpty(emailClaim))
+            {
+                return await _context.Usuarios.AsNoTracking().FirstOrDefaultAsync(u => u.Email.ToLower() == emailClaim);
+            }
+
+            return null;
+        }
+
+        // Busca al usuario por correo o lo registra como Cliente si entra por primera vez
+        public async Task<(Usuario? Usuario, string? Error)> ObtenerORegistrarUsuarioGoogleAsync(string emailRaw, string? nombreRaw)
+        {
+            var email = SanitizerHelper.LimpiarTexto(emailRaw).ToLowerInvariant();
+            var nombre = SanitizerHelper.LimpiarTexto(nombreRaw)
+                .Replace("<", string.Empty)
+                .Replace(">", string.Empty);
+            if (string.IsNullOrWhiteSpace(nombre))
+            {
+                nombre = "Usuario de Google";
+            }
+            if (nombre.Length > 150)
+            {
+                nombre = nombre.Substring(0, 150);
+            }
+
+            var usuario = await _context.Usuarios.FirstOrDefaultAsync(u => u.Email.ToLower() == email);
+
+            if (usuario != null)
+            {
+                var errorEstado = await ValidarEstadoActivoAsync(usuario);
+                if (errorEstado != null)
+                {
+                    return (null, errorEstado);
+                }
+
+                // Si la cuenta de cliente aún no tiene ficha en Customers, se crea y vincula
+                if (string.Equals(usuario.Rol, RolCliente, StringComparison.Ordinal) &&
+                    string.IsNullOrWhiteSpace(usuario.CustomerId))
+                {
+                    await using var txVinculo = await _context.Database.BeginTransactionAsync();
+                    var nuevoCustomerId = await CrearFichaClienteAsync(usuario.Nombre);
+                    usuario.CustomerId = nuevoCustomerId;
+                    await _context.SaveChangesAsync();
+                    await txVinculo.CommitAsync();
+                }
+
+                return (usuario, null);
+            }
+
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            var customerId = await CrearFichaClienteAsync(nombre);
+
+            var nuevoUsuario = new Usuario
+            {
+                Email = email,
+                Nombre = nombre,
+                Rol = RolCliente,
+                PasswordHash = null,
+                Activo = true,
+                IntentosFallidos = 0,
+                BloqueadoHasta = null,
+                CustomerId = customerId,
+                EmployeeId = null
+            };
+
+            _context.Usuarios.Add(nuevoUsuario);
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+
+            return (nuevoUsuario, null);
+        }
+
+        private async Task<string> CrearFichaClienteAsync(string nombre)
+        {
+            var customerId = await GenerarCustomerIdUnicoAsync();
+            var contactName = nombre.Length > 30 ? nombre.Substring(0, 30) : nombre;
+
+            _context.Customers.Add(new Customer
+            {
+                CustomerId = customerId,
+                CompanyName = string.Empty,
+                ContactName = contactName,
+                Activo = true,
+                FechaBaja = null
+            });
+            await _context.SaveChangesAsync();
+
+            return customerId;
+        }
+
+        public static ClaimsPrincipal ConstruirPrincipal(Usuario usuario)
+        {
+            var claims = new List<Claim>
+            {
+                new(ClaimTypes.NameIdentifier, usuario.Id.ToString()),
+                new(ClaimTypes.Email, usuario.Email),
+                new(ClaimTypes.Name, usuario.Nombre),
+                new(ClaimTypes.Role, usuario.Rol)
+            };
+
+            if (!string.IsNullOrWhiteSpace(usuario.CustomerId))
+            {
+                claims.Add(new Claim("CustomerId", usuario.CustomerId));
+            }
+
+            if (usuario.EmployeeId.HasValue)
+            {
+                claims.Add(new Claim("EmployeeId", usuario.EmployeeId.Value.ToString()));
+            }
+
+            var identity = new ClaimsIdentity(claims, "cookie");
+            return new ClaimsPrincipal(identity);
+        }
+
+        // Comprueba si el cliente ya completó empresa y teléfono en BD
+        public async Task<bool> EvaluarPerfilCompletoAsync(Usuario usuario)
+        {
+            if (!string.Equals(usuario.Rol, RolCliente, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (string.IsNullOrWhiteSpace(usuario.CustomerId))
+            {
+                return false;
+            }
+
+            var cliente = await _context.Customers
+                .AsNoTracking()
+                .Where(c => c.CustomerId == usuario.CustomerId)
+                .Select(c => new { c.CompanyName, c.Phone })
+                .FirstOrDefaultAsync();
+
+            return cliente != null
+                && !string.IsNullOrWhiteSpace(cliente.CompanyName)
+                && !string.IsNullOrWhiteSpace(cliente.Phone);
+        }
+
+        public async Task<UsuarioActualDto> ConstruirUsuarioActualAsync(Usuario usuario)
+        {
+            var perfilCompleto = await EvaluarPerfilCompletoAsync(usuario);
+            return MapearUsuarioActual(usuario, perfilCompleto);
+        }
+
+        public static UsuarioActualDto MapearUsuarioActual(Usuario usuario, bool perfilCompleto = true)
+        {
+            return new UsuarioActualDto
+            {
+                Id = usuario.Id,
+                Nombre = usuario.Nombre,
+                Email = usuario.Email,
+                Rol = usuario.Rol,
+                CustomerId = usuario.CustomerId,
+                PerfilCompleto = perfilCompleto
+            };
+        }
+    }
+}
+```
+Nota de seguridad criptográfica en `GenerarCustomerIdUnicoAsync` (L38):
+Usa `RandomNumberGenerator.GetInt32(...)` (`System.Security.Cryptography`, CSPRNG seguro) en lugar de `new Random()`, evitando secuencias predecibles, e intenta hasta 30 veces garantizar que la clave de 5 letras no exista en `customers`.
+
+
+================================================================================
+5. DTOS DE AUTENTICACIÓN (APINwind8/APINwind/DTOs/Auth/)
+================================================================================
+
+- `LoginDto.cs` (L1-22): `Email` (`[Required]`, `[StringLength(100)]`, `[EmailAddress]`, `[SinHtmlXss]`), `Password` (`[Required]`, `[StringLength(100)]`, `[SinEmojis]`), `CaptchaToken` (`[Required]`).
+- `UsuarioActualDto.cs` (L1-18):
+  `UsuarioActualDto`: `Id`, `Nombre`, `Email`, `Rol`, `CustomerId`, `PerfilCompleto` (`bool = true`).
+  `AuthRespuestaDto`: `Mensaje`, `Usuario`.
+- `RegisterClienteDto.cs` (L1-106):
+  Campos obligatorios: `Nombre` (3-150, `NombrePersona`, `[SinHtmlXss]`), `Email` (6-100, `EmailCompleto`, `[SinHtmlXss]`), `Password` (8-100, `ContrasenaSegura`, `[SinEmojis]`), `ConfirmPassword` (`[Compare("Password")]`, `[SinEmojis]`), `CompanyName` (2-40, `EmpresaComercial`, `[SinHtmlXss]`), `Phone` (10 exacto, `Telefono10Digitos`, `[SinHtmlXss]`), `CaptchaToken` (`[Required]`).
+  Campos opcionales: `ContactName` (max 30, `NombrePersona`), `ContactTitle` (max 30, `CargoPuesto`), `Address` (max 60, `Direccion`), `City` (max 15, `UbicacionSinNumeros`), `Region` (max 15, `UbicacionSinNumeros`), `PostalCode` (max 10, `CodigoPostal`), `Country` (max 15, `UbicacionSinNumeros`), todos con `[SinHtmlXss]`.
+
+
+================================================================================
+6. PREGUNTAS "A LA YUGULAR" DE ESTA SECCIÓN (Y CÓMO RESPONDERLAS)
+================================================================================
+
+P1: "¿Si el administrador desactiva a un usuario que ya inició sesión hace 5 minutos, puede seguir comprando hasta que pasen las 8 horas de su cookie?"
+R: "No. En `Program.cs` líneas 73-92 configuramos `o.Events.OnValidatePrincipal` en la cookie `"cookie"`. En cada petición HTTP, ASP.NET vuelve a consultar el usuario en BD con `ObtenerUsuarioDesdeClaimsAsync` y ejecuta `ValidarEstadoActivoAsync` (que revisa `usuario.Activo` y `customers.Activo`). Si fue desactivado, llama `context.RejectPrincipal()`, ejecuta `SignOutAsync("cookie")` y responde 403."
+
+P2: "¿Por qué en `Login` hacen `Math.Ceiling` y comparan `DateTime.UtcNow`?"
+R: "Todo el manejo de fechas de bloqueo (`BloqueadoHasta` y `UltimoIntentoFallido`) usa `DateTime.UtcNow` para no depender de la zona horaria del servidor Azure ni de cambios de horario de verano. Y `Math.Ceiling((BloqueadoHasta.Value - ahora).TotalMinutes)` redondea hacia arriba (ej. 14.2 min -> 15 minutos) para nunca mostrar '0 minutos' cuando aún faltan segundos de bloqueo."
+
+P3: "¿Cómo evitan que un usuario se registre como Administrador llamando directo a `/api/Auth/register` con Postman?"
+R: "Porque `RegisterClienteDto` no tiene propiedad `Rol` (ningún campo del body la mapea) y en `AuthController.cs` línea 106 asignamos hardcoded `Rol = UsuarioCuentaService.RolCliente`. Las cuentas de Empleado o Administrador solo se crean en `UsersController` bajo `[Authorize(Policy = "SoloAdmin")]`."
+
+P4: "¿Por qué cuando un cliente nuevo entra con Google se crea su ficha `Customer` con `CompanyName = string.Empty` y se le manda a `perfil.html?completar=1`?"
+R: "Google OAuth solo nos entrega nombre y correo (`scope: profile, email`), no empresa ni teléfono ni dirección, pero la tabla `customers` requiere `CustomerId` (PK 5 letras) para poder relacionar pedidos futuros. Entonces `UsuarioCuentaService.CrearFichaClienteAsync` (L159-175) crea el `Customer` con `CompanyName = string.Empty`, `EvaluarPerfilCompletoAsync` (L202-223) detecta si falta `CompanyName` o `Phone` y devuelve `PerfilCompleto = false`. El frontend lee `perfilCompleto === false` y lo redirige a `perfil.html?completar=1`, y en el backend `OrdersController.cs` (L295-300) bloquea cualquier intento de compra si no ha completado esos datos."
+
+P5: "¿Cómo protegen el endpoint `/auth/GoogleOAuth/google?returnUrl=...` contra ataques de Open Redirect?"
+R: "Tanto `GoogleLogin` como `Logout` y `OnTicketReceived`/`OnRemoteFailure` llaman a `_frontendOrigins.ValidarReturnUrl(returnUrl)` (`Services/FrontendOriginOptions.cs` L43-64). Ese método valida que sea URI absoluta `http`/`https`, sin `UserInfo` (`user@host`), y que `{Scheme}://{Authority}` esté en la lista blanca `AllowedOrigins`. Si un atacante envía `returnUrl=https://sitio-falso.com`, devuelve `null` y redirige a `DefaultLoginUrl`."

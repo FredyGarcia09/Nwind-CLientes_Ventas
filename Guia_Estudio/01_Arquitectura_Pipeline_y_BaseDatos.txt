@@ -1,0 +1,763 @@
+================================================================================
+GUÍA DE ESTUDIO 01: ARQUITECTURA GENERAL, PIPELINE DE PROGRAM.CS Y BASE DE DATOS
+Proyecto: Tienda Northwind (APINwind + Frontend)
+================================================================================
+
+PROPÓSITO DE ESTE DOCUMENTO:
+Esta guía documenta al 100% la arquitectura completa del sistema, el inventario exacto
+de archivos, las dependencias NuGet, el contenedor de Inyección de Dependencias (DI),
+el orden estricto de middlewares en Program.cs y toda la capa de datos (EF Core 9 +
+Pomelo MySQL 8.0 + modelos + migraciones). Está redactada con bloques de código
+literales para servir como contexto completo ante preguntas técnicas detalladas ("a la yugular").
+
+================================================================================
+1. DIAGRAMA DE ARQUITECTURA DE EXTREMO A EXTREMO
+================================================================================
+
+  +--------------------------------------------------------------------------+
+  |                         NAVEGADOR DEL USUARIO                            |
+  |  Dominio prod: https://tiendanorthwind.lol  (Local: localhost:5500)      |
+  |  - HTML5 + Bootstrap 5.3.8 + Bootstrap Icons 1.11.3 + DataTables 3.1.4   |
+  |  - Vanilla JS: fetch(..., { credentials: 'include' }) y XMLHttpRequest   |
+  |  - Google reCAPTCHA v2 Widget (api.js + RECAPTCHA_SITE_KEY)              |
+  +--------------------------------------------------------------------------+
+           |                                      ^
+           | 1. Carga páginas estáticas           | 2. Respuesta HTML + cabeceras
+           v                                      |    seguridad (Frontend/web.config)
+  +--------------------------------------------------------------------------+
+  |               IIS - SITIO FRONTEND (Puerto 443 HTTPS)                    |
+  |  - Carpeta física: Frontend/                                             |
+  |  - web.config agrega X-Frame-Options: DENY, CSP frame-ancestors 'none',  |
+  |    X-Content-Type-Options: nosniff, Referrer-Policy                      |
+  +--------------------------------------------------------------------------+
+           |
+           | 3. Peticiones API Cross-Origin con Cookie NWindAPI.auth
+           |    (CORS + SameSite=None + Secure) o redirección OAuth
+           v
+  +--------------------------------------------------------------------------+
+  |       IIS - SITIO BACKEND / REVERSE PROXY (https://api.tiendanorthwind.lol)|
+  |  - web.config (AspNetCoreModuleV2, hostingModel="inprocess")             |
+  |  - requestLimits maxQueryString="8192" maxUrl="8192" (necesario para     |
+  |    tokens largos de reCAPTCHA en GET /auth/GoogleOAuth/google)           |
+  +--------------------------------------------------------------------------+
+           |
+           v
+  +--------------------------------------------------------------------------+
+  |        ASP.NET CORE 8 PIPELINE (APINwind8/APINwind/Program.cs)           |
+  |  Orden exacto de middlewares:                                            |
+  |  1. app.UseForwardedHeaders()            <- Confía en X-Forwarded-*      |
+  |  2. app.UseMiddleware<ExceptionMiddleware>() <- Try/Catch global + headers|
+  |  3. app.UseSwagger() / UseSwaggerUI()    <- SOLO si IsDevelopment()      |
+  |  4. app.UseHttpsRedirection()                                            |
+  |  5. app.UseCors()                        <- ANTES de Auth                |
+  |  6. app.UseAuthentication()              <- Descifra cookie NWindAPI.auth|
+  |                                             y ejecuta OnValidatePrincipal|
+  |  7. app.UseAuthorization()               <- Evalúa [Authorize] y Policies|
+  |  8. app.MapControllers()                 <- Enruta al Controller/Action  |
+  +--------------------------------------------------------------------------+
+           |                                      |
+           v                                      v
+  +-----------------------------+      +-------------------------------------+
+  |        CONTROLADORES        |      |       SERVICIOS / VALIDACIONES      |
+  | - AuthController            |      | - CaptchaService (Google/Turnstile) |
+  | - GoogleOAuthController     |      | - UsuarioCuentaService              |
+  | - UsersController           |      | - FrontendOriginOptions             |
+  | - CustomersController       |      | - SanitizerHelper (Utils y Helpers) |
+  | - OrdersController          |      | - ValidationPatterns                |
+  | - ProductsController        |      | - ValidacionCatalogoHelper          |
+  | - CategoriesControler.cs    |      | - ReglaNegocioException             |
+  | - SuppliersController       |      | - MensajesError                     |
+  +-----------------------------+      +-------------------------------------+
+           |
+           v
+  +--------------------------------------------------------------------------+
+  |          ENTITY FRAMEWORK CORE 9.0.13 + POMELO MYSQL 9.0.0               |
+  |  - Data/ContextoBD.cs (DbContext)                                        |
+  |  - Transacciones explícitas en AuthController, UsersController,          |
+  |    OrdersController y UsuarioCuentaService                               |
+  +--------------------------------------------------------------------------+
+           |
+           v
+  +--------------------------------------------------------------------------+
+  |                        MYSQL 8.0 (Base de datos: nwind)                  |
+  |  - Tablas heredadas (utf8mb3_general_ci): categories, customers,         |
+  |    employees, orders, `order details`, products, shippers, suppliers     |
+  |  - Tabla nueva (utf8mb4_0900_ai_ci): Usuarios                            |
+  |  - Columnas nuevas en customers: Activo (TINYINT(1)), FechaBaja (DATETIME)|
+  +--------------------------------------------------------------------------+
+
+
+================================================================================
+2. INVENTARIO COMPLETO DE ARCHIVOS DEL PROYECTO
+================================================================================
+
+BACKEND (APINwind8/APINwind/):
+- APINwind.csproj (27 líneas): Proyecto Web .NET 8, paquetes NuGet y UserSecretsId.
+- Program.cs (264 líneas): Configuración de servicios DI, Cookie Auth, Google OAuth,
+  políticas de autorización, CORS, ModelState factory y pipeline de middlewares.
+- appsettings.json (12 líneas): Logging, AllowedHosts, ConnectionStrings:ConexionNwind.
+- appsettings.Development.json (17 líneas): Frontend:DefaultLoginUrl y AllowedOrigins locales.
+- web.config (16 líneas): AspNetCoreModuleV2 (InProcess) y maxQueryString="8192".
+- Data/ContextoBD.cs (333 líneas): DbSets, mapeo Fluent API, índices, FKs y collations.
+- Controllers/AuthController.cs (303 líneas): Register, Login (con bloqueo 3 intentos), Me, Logout.
+- Controllers/GoogleOAuthController.cs (119 líneas): GoogleLogin, Response, Usuario, Logout.
+- Controllers/UsersController.cs (293 líneas): Gestión Admin de Empleados, Admins y estado activo.
+- Controllers/CustomersController.cs (332 líneas): CRUD Clientes + baja lógica/reactivación + anti-IDOR.
+- Controllers/OrdersController.cs (444 líneas): Listado/detalle/registro de ventas + stock atómico + Shippers.
+- Controllers/ProductsController.cs (401 líneas): CRUD Productos, paginación catálogo, descontinuar/reactivar.
+- Controllers/CategoriesControler.cs (39 líneas): OJO al nombre del archivo ("Controler" con una 'l',
+  pero la clase dentro sí se llama `CategoriesController`). GET api/Categories.
+- Controllers/SuppliersController.cs (39 líneas): GET api/Suppliers.
+- DTOs/Auth/: LoginDto.cs (22), RegisterClienteDto.cs (106), UsuarioActualDto.cs (18).
+- DTOs/Catalogo/: CategoryDto.cs (8), SupplierDto.cs (8), ProductoCatalogoDto.cs (14),
+  ProductoDetalleDto.cs (16), ProductoGuardarDto.cs (37), ProductoListadoDto.cs (18),
+  ValidacionCatalogoHelper.cs (84).
+- DTOs/Customers/: CustomerDtos.cs (114 -> Response, Create, Update DTOs).
+- DTOs/Orders/: OrderDtos.cs (94 -> ItemRequest, Create, DetailResponse, Summary, Response, ShipperResponse).
+- DTOs/Users/: CrearAdministradorDto.cs (15), CrearEmpleadoDto.cs (111), UsuarioListadoDto.cs (29).
+- Models/: Usuario.cs (42), Employee.cs (47), Customer.cs (39), Order.cs (43), OrderDetail.cs (21),
+  Product.cs (33), Category.cs (17), Shipper.cs (15), Supplier.cs (33).
+- Middleware/ExceptionMiddleware.cs (92 líneas): Try/catch global, traducción errores MySQL y headers HTTP.
+- Services/CaptchaService.cs (106 líneas): Validación server-to-server de reCAPTCHA v2 / Turnstile.
+- Services/FrontendOriginOptions.cs (83 líneas): Lista blanca de orígenes y prevención de Open Redirect.
+- Services/UsuarioCuentaService.cs (244 líneas): Generación CustomerId, validación cuenta activa,
+  registro/enlace Google OAuth, construcción de ClaimsPrincipal y DTOs de sesión.
+- Helpers/SanitizerHelper.cs (29 líneas): LimpiarTexto que lanza ReglaNegocioException (Customers/Orders).
+- Utils/SanitizerHelper.cs (111 líneas): Limpieza y atributos [SinHtmlXss] y [SinEmojis].
+- Utils/ValidationPatterns.cs (26 líneas): 10 constantes Regex compartidas conceptualmente con el frontend.
+- Utils/MensajesError.cs (33 líneas): Mensajes seguros en español y filtro EsMensajeTecnicoFramework.
+- Utils/ReglaNegocioException.cs (17 líneas): Excepción controlada HTTP personalizada.
+- Migrations/:
+  * 20261024171028_AgregarTablaUsuarios.cs (69 líneas)
+  * 20261203204450_ActualizarUsuariosYBajaLogicaCustomer.cs (230 líneas)
+  * 20261204072043_AgregarUltimoIntentoFallidoUsuario.cs (29 líneas)
+  (+ archivos .Designer.cs y ContextoBDModelSnapshot.cs)
+
+FRONTEND (Frontend/):
+- web.config (13 líneas): Cabeceras anti-clickjacking, nosniff y Referrer-Policy para IIS.
+- login.html (157) + js/login.js (192): Login local, reCAPTCHA y botón Google OAuth.
+- registro.html (195) + js/registro.js (215): Registro completo de Cliente + Customer + reCAPTCHA.
+- perfil.html (236) + js/perfil.js (267): Edición perfil cliente y onboarding tras primer login Google.
+- catalogo.html (305) + js/catalogo.js (771): Catálogo infinito AJAX (XHR) + carrito + checkout (fetch).
+- index.html (311) + js/productos.js (630): Gestión interna de productos con DataTables (Empleado/Admin).
+- clientes.html (169) + js/clientes.js (502): Gestión interna de clientes con DataTables y baja lógica.
+- ventas.html (227) + js/ventas.js (669): Historial ("Mis compras" para Cliente / "Ventas" para Staff) + alta venta.
+- usuarios.html (358) + js/usuarios.js (571): Gestión de usuarios/empleados/admins (SoloAdmin).
+- privacidad.html (36): Página pública de política de privacidad para pantalla de consentimiento Google OAuth.
+- js/config.js (5): Conmutación automática localhost vs producción (api.tiendanorthwind.lol).
+- js/auth.js (660): Núcleo compartido (regex, XSS/alerts, sesión, guardas de rol, menú, logout, reCAPTCHA,
+  motor de validación en tiempo real).
+- js/tabla.js (161): Wrapper reutilizable de DataTables 3.1.4 + Bootstrap Icons + fila de filtros por columna.
+
+
+================================================================================
+3. PROYECTO (.CSPROJ) Y CONFIGURACIÓN BASE
+================================================================================
+
+Archivo: APINwind8/APINwind/APINwind.csproj (Líneas 1-27)
+```xml
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UserSecretsId>0a660435-7717-4578-8eeb-b98affb4906b</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.Google" Version="8.0.30" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="9.0.13" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="9.0.13">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="9.0.13" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Tools" Version="9.0.13">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="Microsoft.VisualStudio.Web.CodeGeneration.Design" Version="9.0.0" />
+    <PackageReference Include="Pomelo.EntityFrameworkCore.MySql" Version="9.0.0" />
+    <PackageReference Include="Swashbuckle.AspNetCore" Version="6.6.2" />
+  </ItemGroup>
+
+</Project>
+```
+Puntos clave para explicar:
+- `<TargetFramework>net8.0</TargetFramework>`: La API corre sobre .NET 8 (LTS).
+- `<UserSecretsId>`: En desarrollo local, ASP.NET Core guarda secretos fuera del repositorio
+  (en %APPDATA%\Microsoft\UserSecrets\0a660435-7717-4578-8eeb-b98affb4906b\secrets.json)
+  para no subir `ClientId`, `ClientSecret` de Google ni `Captcha:SecretKey` a GitHub.
+- `Microsoft.AspNetCore.Authentication.Google 8.0.30`: Provee el middleware OAuth 2.0 `.AddGoogle(...)`.
+- `Pomelo.EntityFrameworkCore.MySql 9.0.0` + `Microsoft.EntityFrameworkCore 9.0.13`: Driver ORM para MySQL 8.
+- `Swashbuckle.AspNetCore 6.6.2`: Swagger (habilitado solo en `IsDevelopment()`).
+
+Archivo: APINwind8/APINwind/appsettings.json (Líneas 1-12)
+```json
+{
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Microsoft.AspNetCore": "Warning"
+    }
+  },
+    "AllowedHosts": "*",
+    "ConnectionStrings": {
+        "ConexionNwind": "Server=localhost;Database= nwind; User Id= root; Password= root"
+    }
+}
+```
+
+Archivo: APINwind8/APINwind/appsettings.Development.json (Líneas 1-17)
+```json
+{
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Microsoft.AspNetCore": "Warning"
+    }
+  },
+  "Frontend": {
+    "DefaultLoginUrl": "http://localhost:5500/login.html",
+    "AllowedOrigins": [
+      "http://localhost:5500",
+      "https://localhost:5500",
+      "http://127.0.0.1:5500",
+      "https://127.0.0.1:5500"
+    ]
+  }
+}
+```
+Nota: En producción (Azure VM), se agrega `appsettings.Production.json` o variables de entorno
+en IIS para definir `Frontend:DefaultLoginUrl`, `Frontend:AllowedOrigins`, `ConnectionStrings:ConexionNwind`,
+`Authentication:Google:ClientId`, `Authentication:Google:ClientSecret` y `Captcha:SecretKey`.
+
+
+================================================================================
+4. PROGRAM.CS COMPLETO Y ANÁLISIS DEL CONTENEDOR DI + PIPELINE DE MIDDLEWARES
+================================================================================
+
+Archivo: APINwind8/APINwind/Program.cs (Líneas 1-264 COMPLETO)
+```csharp
+using System;
+using System.Linq;
+using System.Security.Claims;
+using System.Threading.Tasks;
+using APINwind.Data;
+using APINwind.Middleware;
+using APINwind.Models;
+using APINwind.Services;
+using APINwind.Utils;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Google;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+
+var builder = WebApplication.CreateBuilder(args);
+
+var originOptions = new FrontendOriginOptions(builder.Configuration);
+builder.Services.AddSingleton(originOptions);
+
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost;
+    options.KnownNetworks.Clear();
+    options.KnownProxies.Clear();
+});
+
+builder.Services.AddDbContext<ContextoBD>(options =>
+    options.UseMySql(builder.Configuration.GetConnectionString("ConexionNwind"),
+    ServerVersion.AutoDetect(builder.Configuration.GetConnectionString("ConexionNwind"))));
+
+builder.Services.AddHttpClient("Captcha", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(10);
+});
+builder.Services.AddScoped<ICaptchaService, CaptchaService>();
+builder.Services.AddScoped<IPasswordHasher<Usuario>, PasswordHasher<Usuario>>();
+builder.Services.AddScoped<UsuarioCuentaService>();
+
+builder.Services.AddControllers()
+    .ConfigureApiBehaviorOptions(options =>
+    {
+        options.InvalidModelStateResponseFactory = context =>
+        {
+            var primerError = context.ModelState.Values
+                .SelectMany(v => v.Errors)
+                .Where(e => e.Exception == null && !MensajesError.EsMensajeTecnicoFramework(e.ErrorMessage))
+                .Select(e => e.ErrorMessage)
+                .FirstOrDefault();
+
+            if (string.IsNullOrWhiteSpace(primerError))
+            {
+                primerError = MensajesError.DatosInvalidos;
+            }
+
+            return new BadRequestObjectResult(new { mensaje = primerError });
+        };
+    });
+
+// Autenticación con cookie de sesión y Google OAuth
+builder.Services.AddAuthentication("cookie")
+    .AddCookie("cookie", o =>
+    {
+        o.Cookie.Name = "NWindAPI.auth";
+        o.Cookie.SameSite = SameSiteMode.None;
+        o.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+        o.Cookie.HttpOnly = true;
+
+        // Valida en cada petición que la cuenta siga activa en BD
+        o.Events.OnValidatePrincipal = async context =>
+        {
+            var cuentaService = context.HttpContext.RequestServices.GetRequiredService<UsuarioCuentaService>();
+            var usuario = await cuentaService.ObtenerUsuarioDesdeClaimsAsync(context.Principal);
+
+            if (usuario == null)
+            {
+                context.RejectPrincipal();
+                await context.HttpContext.SignOutAsync("cookie");
+                return;
+            }
+
+            var errorEstado = await cuentaService.ValidarEstadoActivoAsync(usuario);
+            if (errorEstado != null)
+            {
+                context.HttpContext.Items["CuentaDesactivada"] = errorEstado;
+                context.RejectPrincipal();
+                await context.HttpContext.SignOutAsync("cookie");
+            }
+        };
+
+        // En rutas de API devuelve 401 en JSON en vez de redirigir
+        o.Events.OnRedirectToLogin = async context =>
+        {
+            if (EsPeticionApiOJson(context.Request))
+            {
+                if (context.HttpContext.Items.TryGetValue("CuentaDesactivada", out var msgObj) &&
+                    msgObj is string msgDesactivada)
+                {
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    await context.Response.WriteAsJsonAsync(new { mensaje = msgDesactivada });
+                    return;
+                }
+
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                await context.Response.WriteAsJsonAsync(new { mensaje = MensajesError.NoAutenticado });
+                return;
+            }
+
+            context.Response.Redirect(context.RedirectUri);
+        };
+
+        o.Events.OnRedirectToAccessDenied = async context =>
+        {
+            if (EsPeticionApiOJson(context.Request))
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await context.Response.WriteAsJsonAsync(new { mensaje = MensajesError.SinPermisos });
+                return;
+            }
+
+            context.Response.Redirect(context.RedirectUri);
+        };
+    })
+    .AddGoogle(googleOptions =>
+    {
+        googleOptions.SignInScheme = "cookie";
+        googleOptions.ClientId = builder.Configuration["Authentication:Google:ClientId"]
+            ?? throw new InvalidOperationException("Falta configurar Authentication:Google:ClientId.");
+        googleOptions.ClientSecret = builder.Configuration["Authentication:Google:ClientSecret"]
+            ?? throw new InvalidOperationException("Falta configurar Authentication:Google:ClientSecret.");
+        googleOptions.SaveTokens = false;
+
+        googleOptions.Scope.Clear();
+        googleOptions.Scope.Add("profile");
+        googleOptions.Scope.Add("email");
+
+        googleOptions.AuthorizationEndpoint = "https://accounts.google.com/o/oauth2/v2/auth";
+        googleOptions.TokenEndpoint = "https://oauth2.googleapis.com/token";
+        googleOptions.CallbackPath = "/signin-google";
+
+        googleOptions.Events = new Microsoft.AspNetCore.Authentication.OAuth.OAuthEvents
+        {
+            OnTicketReceived = async context =>
+            {
+                var destinoLogin = originOptions.ValidarReturnUrl(context.Properties?.RedirectUri)
+                    ?? originOptions.DefaultLoginUrl;
+
+                var email = context.Principal?.FindFirst(ClaimTypes.Email)?.Value;
+                var nombre = context.Principal?.FindFirst(ClaimTypes.Name)?.Value;
+
+                if (string.IsNullOrWhiteSpace(email))
+                {
+                    var msg = Uri.EscapeDataString("Google no proporcionó un correo electrónico válido.");
+                    context.Response.Redirect($"{destinoLogin}?error={msg}");
+                    context.HandleResponse();
+                    return;
+                }
+
+                var cuentaService = context.HttpContext.RequestServices.GetRequiredService<UsuarioCuentaService>();
+                var (usuario, error) = await cuentaService.ObtenerORegistrarUsuarioGoogleAsync(email, nombre);
+
+                if (usuario == null)
+                {
+                    var msg = Uri.EscapeDataString(error ?? "Tu cuenta se encuentra desactivada. Contacta al administrador.");
+                    context.Response.Redirect($"{destinoLogin}?error={msg}");
+                    context.HandleResponse();
+                    return;
+                }
+
+                context.Principal = UsuarioCuentaService.ConstruirPrincipal(usuario);
+            },
+            OnRemoteFailure = context =>
+            {
+                var logger = context.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>()
+                    .CreateLogger("GoogleOAuth");
+                logger.LogWarning(context.Failure, "Error en el inicio de sesión con Google.");
+
+                var destinoLogin = originOptions.ValidarReturnUrl(context.Properties?.RedirectUri)
+                    ?? originOptions.DefaultLoginUrl;
+                var msg = Uri.EscapeDataString("No se pudo completar el inicio de sesión con Google.");
+                context.Response.Redirect($"{destinoLogin}?error={msg}");
+                context.HandleResponse();
+                return Task.CompletedTask;
+            }
+        };
+    });
+
+// Políticas de autorización por rol
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy("loggedIn", policy =>
+    {
+        policy.AddAuthenticationSchemes("cookie")
+              .RequireAuthenticatedUser();
+    });
+
+    options.AddPolicy("SoloAdmin", policy =>
+    {
+        policy.AddAuthenticationSchemes("cookie")
+              .RequireAuthenticatedUser()
+              .RequireRole(UsuarioCuentaService.RolAdministrador);
+    });
+
+    options.AddPolicy("EmpleadoOAdmin", policy =>
+    {
+        policy.AddAuthenticationSchemes("cookie")
+              .RequireAuthenticatedUser()
+              .RequireRole(UsuarioCuentaService.RolEmpleado, UsuarioCuentaService.RolAdministrador);
+    });
+
+    options.AddPolicy("Cliente", policy =>
+    {
+        policy.AddAuthenticationSchemes("cookie")
+              .RequireAuthenticatedUser()
+              .RequireRole(UsuarioCuentaService.RolCliente);
+    });
+});
+
+builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddSwaggerGen();
+
+// Orígenes permitidos en CORS con envío de cookies
+builder.Services.AddCors(options =>
+{
+    options.AddDefaultPolicy(policy =>
+    {
+        policy.WithOrigins(originOptions.AllowedOrigins)
+              .AllowAnyMethod()
+              .AllowAnyHeader()
+              .AllowCredentials();
+    });
+});
+
+var app = builder.Build();
+
+app.UseForwardedHeaders();
+
+app.UseMiddleware<ExceptionMiddleware>();
+
+if (app.Environment.IsDevelopment())
+{
+    app.UseSwagger();
+    app.UseSwaggerUI();
+}
+
+app.UseHttpsRedirection();
+
+app.UseCors();
+
+app.UseAuthentication();
+app.UseAuthorization();
+
+app.MapControllers();
+
+app.Run();
+
+static bool EsPeticionApiOJson(HttpRequest request)
+{
+    return request.Path.StartsWithSegments("/api") ||
+           request.Path.StartsWithSegments("/auth");
+}
+```
+
+POR QUÉ ESTÁ EN ESE ORDEN EXACTO (PREGUNTAS CLAVE DE EXAMEN):
+1. `AddSingleton(originOptions)` (L22): Solo depende de `IConfiguration`, se crea una sola vez al arrancar porque `AllowedOrigins` y `DefaultLoginUrl` no cambian durante la ejecución.
+2. `AddScoped` vs `AddSingleton` (L31-41):
+   - `ContextoBD` es `Scoped` (una instancia por cada HTTP Request, nunca singleton ni compartida entre hilos).
+   - `ICaptchaService`, `IPasswordHasher<Usuario>` y `UsuarioCuentaService` son `Scoped` porque `UsuarioCuentaService` recibe `ContextoBD` por constructor (si fuera Singleton lanzaría excepción "Cannot consume scoped service from singleton").
+   - `AddHttpClient("Captcha")` usa `IHttpClientFactory` para gestionar el pool de sockets sin agotarlos (`SocketExhaustion`).
+3. Orden del pipeline HTTP (L239-256):
+   - Paso 1 `app.UseForwardedHeaders()`: DEBE ir antes que `UseHttpsRedirection` y `UseAuthentication`. En IIS o detrás de proxy HTTPS, garantiza que `HttpContext.Request.Scheme` sea `"https"` y `Host` sea `"api.tiendanorthwind.lol"` al construir la `redirect_uri` de Google (`https://api.tiendanorthwind.lol/signin-google`).
+   - Paso 2 `app.UseMiddleware<ExceptionMiddleware>()`: Va al principio para atrapar excepciones lanzadas por controladores, model binding o servicios y también inyectar cabeceras de seguridad en TODAS las respuestas.
+   - Paso 3 `UseSwagger()`: Protegido dentro de `if (app.Environment.IsDevelopment())` para no exponer documentación de endpoints en producción.
+   - Paso 4 `UseHttpsRedirection()`: Fuerza tráfico HTTPS antes de procesar cookies o CORS.
+   - Paso 5 `app.UseCors()`: DEBE ir ANTES de `UseAuthentication()` y `UseAuthorization()`. Si `UseAuthorization()` fuera antes, un endpoint `[Authorize]` rechazaría la petición con `401` o bloquearía el preflight `OPTIONS` SIN agregar las cabeceras `Access-Control-Allow-Origin` y `Access-Control-Allow-Credentials: true`, haciendo que el navegador oculte la respuesta bajo "CORS error".
+   - Nota crítica sobre CORS (L230-233): Cuando se usa `.AllowCredentials()` (obligatorio para cookies HttpOnly), CORS PROHÍBE `AllowAnyOrigin()` (`*`); DEBE usar `.WithOrigins(originOptions.AllowedOrigins)`.
+   - Paso 6 `app.UseAuthentication()`: Lee y descifra la cookie `NWindAPI.auth` y llena `HttpContext.User` (ClaimsPrincipal). Luego Paso 7 `app.UseAuthorization()` evalúa `[Authorize]` sobre ese `User`. Si inviertes 6 y 7, `User` estaría vacío cuando se evalúen permisos y todo daría 401.
+
+
+================================================================================
+5. SERVICES/FRONTENDORIGINOPTIONS.CS (ANTI-OPEN REDIRECT Y CORS)
+================================================================================
+
+Archivo: APINwind8/APINwind/Services/FrontendOriginOptions.cs (Líneas 1-83 COMPLETO)
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Microsoft.Extensions.Configuration;
+
+namespace APINwind.Services
+{
+    // Orígenes del frontend permitidos para CORS y redirecciones
+    public sealed class FrontendOriginOptions
+    {
+        private static readonly string[] OrigenesLocalesPorDefecto =
+        {
+            "http://localhost:5500",
+            "https://localhost:5500",
+            "http://127.0.0.1:5500",
+            "https://127.0.0.1:5500"
+        };
+
+        public string DefaultLoginUrl { get; }
+        public string[] AllowedOrigins { get; }
+
+        public FrontendOriginOptions(IConfiguration configuration)
+        {
+            var configurados = configuration.GetSection("Frontend:AllowedOrigins").Get<string[]>() ?? Array.Empty<string>();
+            var lista = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var origen in OrigenesLocalesPorDefecto.Concat(configurados))
+            {
+                var normalizado = NormalizarOrigen(origen);
+                if (normalizado != null)
+                {
+                    lista.Add(normalizado);
+                }
+            }
+
+            AllowedOrigins = lista.ToArray();
+
+            var defaultLogin = configuration["Frontend:DefaultLoginUrl"];
+            DefaultLoginUrl = ValidarReturnUrl(defaultLogin) ?? "http://localhost:5500/login.html";
+        }
+
+        // Solo acepta URLs que pertenezcan a los orígenes permitidos
+        public string? ValidarReturnUrl(string? returnUrl)
+        {
+            if (string.IsNullOrWhiteSpace(returnUrl))
+                return null;
+
+            if (!Uri.TryCreate(returnUrl.Trim(), UriKind.Absolute, out var uri))
+                return null;
+
+            if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            if (!string.IsNullOrEmpty(uri.UserInfo))
+                return null;
+
+            var origen = $"{uri.Scheme}://{uri.Authority}";
+            return AllowedOrigins.Contains(origen, StringComparer.OrdinalIgnoreCase)
+                ? uri.ToString()
+                : null;
+        }
+
+        private static string? NormalizarOrigen(string? origen)
+        {
+            if (string.IsNullOrWhiteSpace(origen))
+                return null;
+
+            if (!Uri.TryCreate(origen.Trim(), UriKind.Absolute, out var uri))
+                return null;
+
+            if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            return $"{uri.Scheme}://{uri.Authority}";
+        }
+    }
+}
+```
+Qué valida exactamente `ValidarReturnUrl` (L43-64):
+1. Rechaza nulos o vacíos.
+2. Exige URI absoluta (`UriKind.Absolute`) con esquema únicamente `http` o `https` (bloquea `javascript:`, `data:`, `file:`).
+3. Exige `string.IsNullOrEmpty(uri.UserInfo)` (bloquea trucos como `https://tiendanorthwind.lol@evil.com`).
+4. Extrae `{uri.Scheme}://{uri.Authority}` (esquema + host + puerto si no es estándar) y lo compara contra `AllowedOrigins`. Si un atacante envía `returnUrl=https://phishing.com`, devuelve `null` y el controlador usa `DefaultLoginUrl`.
+
+
+================================================================================
+6. CAPA DE DATOS: CONTEXTOBD.CS, MODELOS Y MIGRACIONES
+================================================================================
+
+6.1 CONTEXTOBD (APINwind8/APINwind/Data/ContextoBD.cs, líneas 1-333)
+--------------------------------------------------------------------------------
+Aspectos técnicos clave de `ContextoBD`:
+1. Hereda de `DbContext`. Tiene 9 `DbSet`: 8 tablas originales de Northwind
+   (`Categories`, `Customers`, `Employees`, `Orders`, `OrderDetails`, `Products`,
+   `Shippers`, `Suppliers`) más `DbSet<Usuario> Usuarios`.
+2. **Doble Juego de Caracteres (Collation)**:
+   - A nivel de BD/Contexto (L35-37): `.UseCollation("utf8mb4_0900_ai_ci").HasCharSet("utf8mb4")` (usado por `Usuarios`).
+   - Las 8 tablas heredadas de Northwind usan `.HasCharSet("utf8mb3").UseCollation("utf8mb3_general_ci")`.
+   - ¿POR QUÉ IMPORTSA ESTO? `utf8mb3` en MySQL solo soporta caracteres Unicode de 1 a 3 bytes (BMP), NO soporta caracteres de 4 bytes como emojis (`U+1F000..U+1FAFF`). Si alguien metía un emoji en `ProductName` o `CompanyName`, MySQL lanzaba error `1366 Incorrect string value`. Por eso el sistema bloquea emojis tanto en frontend (`PATRON_EMOJIS`) como en backend (`SanitizerHelper.ContieneEmojis`, `[SinHtmlXss]`, `[SinEmojis]`).
+3. Configuraciones relevantes en `OnModelCreating`:
+   - `Category` (L39-52): Tabla `categories`, índice único `CategoryName`, PK `CategoryID`.
+   - `Customer` (L54-86): Tabla `customers`, PK `CustomerID` (`HasMaxLength(5)`). Se añadieron:
+     `entity.Property(e => e.Activo).HasDefaultValue(true);`
+     `entity.Property(e => e.FechaBaja).HasColumnType("datetime");`
+   - `Employee` (L88-122): Tabla `employees`, autorrelación jerárquica `ReportsTo` -> `ReportsToNavigation` / `InverseReportsToNavigation` con `DeleteBehavior.Cascade`.
+   - `Order` (L124-177): Tabla `orders`, `Freight` con `HasPrecision(19, 4)` y default `'0.0000'`, FKs a `Customer`, `Employee` y `ShipViaNavigation` (tabla `shippers`).
+   - `OrderDetail` (L179-206): Tabla `"order details"` (con espacio en el nombre).
+     Llave primaria COMPUESTA: `entity.HasKey(e => new { e.OrderId, e.ProductId })`.
+     `UnitPrice` con `HasPrecision(19, 4)`.
+   - `Product` (L208-245): Tabla `products`, `ProductName` max 40, `QuantityPerUnit` max 20, `UnitPrice` `HasPrecision(19, 4)`, `Discontinued` default `'0'`.
+   - `Shipper` (L247-259) y `Supplier` (L261-285): `shippers` y `suppliers`.
+   - `Usuario` (L287-327): Tabla `"Usuarios"`:
+     ```csharp
+     modelBuilder.Entity<Usuario>(entity =>
+     {
+         entity.ToTable("Usuarios");
+
+         entity.HasKey(e => e.Id);
+
+         entity.HasIndex(e => e.Email)
+             .IsUnique();
+
+         entity.HasIndex(e => e.CustomerId);
+
+         entity.Property(e => e.Email)
+             .IsRequired()
+             .HasMaxLength(255);
+
+         entity.Property(e => e.Nombre)
+             .IsRequired()
+             .HasMaxLength(150);
+
+         entity.Property(e => e.Rol)
+             .IsRequired()
+             .HasMaxLength(20)
+             .HasDefaultValue("Cliente");
+
+         entity.Property(e => e.PasswordHash)
+             .HasMaxLength(255);
+
+         entity.Property(e => e.Activo)
+             .HasDefaultValue(true);
+
+         entity.Property(e => e.IntentosFallidos)
+             .HasDefaultValue(0);
+
+         entity.Property(e => e.CustomerId)
+             .HasMaxLength(5);
+
+         entity.HasOne(d => d.Employee)
+             .WithMany()
+             .HasForeignKey(d => d.EmployeeId)
+             .OnDelete(DeleteBehavior.SetNull);
+     });
+     ```
+   Observa el detalle de `CustomerId` vs `EmployeeId` en `Usuario`:
+   - `EmployeeId` tiene FK explícita `.HasOne(d => d.Employee).WithMany().HasForeignKey(d => d.EmployeeId).OnDelete(DeleteBehavior.SetNull)`.
+   - `CustomerId` tiene índice (`HasIndex(e => e.CustomerId)`) y tipo `HasMaxLength(5)`, vinculando lógicamente al cliente de `customers` (`utf8mb3`) sin problema de incompatibilidad de collation entre `utf8mb4` (`Usuarios`) y `utf8mb3` (`customers`) al momento de crear una FK física en MySQL.
+
+6.2 TODOS LOS MODELOS (APINwind8/APINwind/Models/)
+--------------------------------------------------------------------------------
+1) `Models/Usuario.cs` (L1-42):
+```csharp
+public class Usuario
+{
+    [Key]
+    public int Id { get; set; }
+    [Required] [EmailAddress] [MaxLength(255)]
+    public string Email { get; set; } = string.Empty;
+    [Required] [MaxLength(150)]
+    public string Nombre { get; set; } = string.Empty;
+    [Required] [MaxLength(20)]
+    public string Rol { get; set; } = "Cliente";
+    [MaxLength(255)]
+    public string? PasswordHash { get; set; }
+    public bool Activo { get; set; } = true;
+    public int IntentosFallidos { get; set; } = 0;
+    public DateTime? BloqueadoHasta { get; set; }
+    public DateTime? UltimoIntentoFallido { get; set; }
+    [MaxLength(5)]
+    public string? CustomerId { get; set; }
+    public int? EmployeeId { get; set; }
+    public virtual Employee? Employee { get; set; }
+}
+```
+Nota: `PasswordHash` es nullable (`string?`) porque los usuarios registrados únicamente con Google OAuth no tienen contraseña local.
+
+2) `Models/Customer.cs` (L6-39): `CustomerId` (string 5), `CompanyName` (non-null), `ContactName`, `ContactTitle`, `Address`, `City`, `Region`, `PostalCode`, `Country`, `Phone`, `Fax`, `Image` (`byte[]?`), `ImageThumbnail` (`byte[]?`), `Activo` (`bool = true`), `FechaBaja` (`DateTime?`), `Orders` (`ICollection<Order>`).
+3) `Models/Employee.cs` (L6-47): `EmployeeId` (int), `LastName`, `FirstName`, `Title`, `TitleOfCourtesy`, `BirthDate`, `HireDate`, `Address`, `City`, `Region`, `PostalCode`, `Country`, `HomePhone`, `Extension`, `Photo`, `Notes`, `ReportsTo`, navegaciones `InverseReportsToNavigation`, `Orders`, `ReportsToNavigation`.
+4) `Models/Order.cs` (L6-43): `OrderId` (int), `CustomerId` (`string?`), `EmployeeId` (`int?`), `OrderDate`, `RequiredDate`, `ShippedDate`, `ShipVia` (`int?`), `Freight` (`decimal?`), `ShipName`, `ShipAddress`, `ShipCity`, `ShipRegion`, `ShipPostalCode`, `ShipCountry`, navegaciones `Customer`, `Employee`, `OrderDetails`, `ShipViaNavigation`.
+5) `Models/OrderDetail.cs` (L6-21): `OrderId`, `ProductId`, `UnitPrice` (`decimal`), `Quantity` (`int`), `Discount` (`float`), navegaciones `Order`, `Product`.
+6) `Models/Product.cs` (L6-33): `ProductId`, `ProductName`, `SupplierId`, `CategoryId`, `QuantityPerUnit`, `UnitPrice` (`decimal?`), `UnitsInStock` (`int?`), `UnitsOnOrder` (`int?`), `ReorderLevel` (`int?`), `Discontinued` (`bool?`), navegaciones `Category`, `OrderDetails`, `Supplier`.
+7) `Models/Category.cs` (L6-17): `CategoryId`, `CategoryName`, `Description`, `Picture`, `Products`.
+8) `Models/Supplier.cs` (L6-33): `SupplierId`, `CompanyName`, `ContactName`, `ContactTitle`, `Address`, `City`, `Region`, `PostalCode`, `Country`, `Phone`, `Fax`, `HomePage`, `Products`.
+9) `Models/Shipper.cs` (L6-15): `ShipperId`, `CompanyName`, `Phone`, `Orders`.
+
+6.3 HISTORIAL DE MIGRACIONES EF CORE (APINwind8/APINwind/Migrations/)
+--------------------------------------------------------------------------------
+1. `20261024171028_AgregarTablaUsuarios.cs`:
+   Migración inicial heredada que creó la tabla `Usuarios` con solo `Id`, `Email` (`longtext` nullable) y `Nombre` (`longtext` nullable).
+2. `20261203204450_ActualizarUsuariosYBajaLogicaCustomer.cs`:
+   - Convierte `Nombre` a `varchar(150) NOT NULL` y `Email` a `varchar(255) NOT NULL` (reemplazando nulls previos con `""` vía `UpdateData`).
+   - Agrega a `Usuarios`: `Activo` (`tinyint(1)`, default `true`), `BloqueadoHasta` (`datetime(6)` nullable), `CustomerId` (`varchar(5)` nullable), `EmployeeId` (`int` nullable), `IntentosFallidos` (`int`, default `0`), `PasswordHash` (`varchar(255)` nullable), `Rol` (`varchar(20)`, default `"Cliente"`).
+   - Agrega a `customers`: `Activo` (`tinyint(1)`, default `true`), `FechaBaja` (`datetime` nullable).
+   - Crea índices: `IX_Usuarios_CustomerId`, `IX_Usuarios_Email` (`unique: true`), `IX_Usuarios_EmployeeId`, y la FK `FK_Usuarios_employees_EmployeeId` (`onDelete: SetNull`).
+3. `20261204072043_AgregarUltimoIntentoFallidoUsuario.cs`:
+   - Agrega la columna `UltimoIntentoFallido` (`datetime(6)` nullable) a `Usuarios` para permitir el reinicio automático de intentos fallidos sueltos tras 15 minutos sin bloquear la cuenta innecesariamente.
+
+
+================================================================================
+7. PREGUNTAS "A LA YUGULAR" DE ESTA SECCIÓN (Y CÓMO RESPONDERLAS)
+================================================================================
+
+P1: "¿Por qué pusiste `UseCors()` antes de `UseAuthentication()` y no al revés?"
+R: "Porque si `UseAuthorization` o `UseAuthentication` rechaza o corta una petición (o durante el preflight OPTIONS de CORS) antes de llegar a `UseCors`, la respuesta sale sin el header `Access-Control-Allow-Origin` y `Access-Control-Allow-Credentials: true`, y el navegador bloquea la respuesta por CORS. En `Program.cs` línea 251 va `app.UseCors()`, seguido en 253 de `app.UseAuthentication()` y 254 `app.UseAuthorization()`."
+
+P2: "¿Por qué en `AddCors` no usaron `.AllowAnyOrigin()`?"
+R: "Porque nuestra autenticación usa cookie HttpOnly (`NWindAPI.auth`) y el frontend envía `credentials: 'include'`. La especificación CORS prohíbe combinar `AllowCredentials()` con wildcard `*` (`AllowAnyOrigin`). Por eso `Program.cs` línea 230 usa `WithOrigins(originOptions.AllowedOrigins).AllowCredentials()`, alimentado por `FrontendOriginOptions`."
+
+P3: "¿Para qué sirve `UseForwardedHeaders()` en la línea 239 de `Program.cs`?"
+R: "En producción la API corre detrás de IIS como proxy/reverse proxy con SSL. `UseForwardedHeaders` lee `X-Forwarded-For`, `X-Forwarded-Proto` y `X-Forwarded-Host` (con `KnownNetworks.Clear()` y `KnownProxies.Clear()`) antes de `UseHttpsRedirection` y `UseAuthentication`, asegurando que la API sepa que la petición original llegó por `https://api.tiendanorthwind.lol` al armar el `redirect_uri` de Google OAuth (`/signin-google`) y las cookies `Secure`."
+
+P4: "¿Por qué la tabla `Usuario` no tiene una llave foránea física en `CustomerId` como sí la tiene en `EmployeeId`?"
+R: "En `ContextoBD.cs` líneas 296-326, `EmployeeId` tiene `HasForeignKey` con `DeleteBehavior.SetNull`, pero `CustomerId` tiene índice (`HasIndex(e => e.CustomerId)`) y `HasMaxLength(5)` sin FK física en BD porque las tablas heredadas de Northwind (`customers`) usan `utf8mb3_general_ci` mientras `Usuarios` usa `utf8mb4_0900_ai_ci`, lo que en MySQL impide declarar una FK directa entre columnas string de distinto charset/collation; la integridad se garantiza por transacciones y consultas en `UsuarioCuentaService`, `AuthController` y `CustomersController`."
+
+P5: "¿Por qué usan `InvalidModelStateResponseFactory` en `Program.cs`?"
+R: "Por defecto `[ApiController]` devuelve un JSON `ValidationProblemDetails` en inglés si falla el ModelState o la deserialización JSON (`The JSON value could not be converted...`). En `Program.cs` líneas 46-60 filtramos esos errores técnicos usando `MensajesError.EsMensajeTecnicoFramework(...)`, tomamos el primer error amigable de nuestros DataAnnotations (o `MensajesError.DatosInvalidos`) y respondemos `BadRequestObjectResult(new { mensaje = primerError })` para unificar todos los errores en `{ mensaje }`."

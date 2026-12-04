@@ -1,0 +1,591 @@
+================================================================================
+GUÍA DE ESTUDIO 08: VISTAS DE GESTIÓN INTERNA Y DESPLIEGUE PRODUCCIÓN (AZURE/IIS)
+Proyecto: Tienda Northwind (Frontend Admin/Staff + Producción)
+================================================================================
+
+PROPÓSITO DE ESTE DOCUMENTO:
+Cubre con bloques de código literales las 4 vistas internas de administración con
+DataTables y TODA la infraestructura real de despliegue en producción:
+1) `index.html` + `js/productos.js` (CRUD Productos + baja lógica/reactivación).
+2) `clientes.html` + `js/clientes.js` (CRUD Clientes + baja lógica/reactivación).
+3) `ventas.html` + `js/ventas.js` (Vista compartida Cliente/Staff + registro ventas).
+4) `usuarios.html` + `js/usuarios.js` (SoloAdmin: alta Empleados/Admins + estado).
+5) Despliegue en Azure VM (`20.118.186.85`), Porkbun DNS, MySQL `nwind`, IIS,
+   `web.config` (`maxQueryString="8192"`), `simple-acme` HTTPS y Google Cloud.
+
+================================================================================
+1. GESTIÓN DE PRODUCTOS: INDEX.HTML Y JS/PRODUCTOS.JS
+================================================================================
+
+1.1 Estructura HTML (`Frontend/index.html`, líneas 169-309):
+- `#contenidoPrincipal` oculto inicialmente con `d-none`; si falla el rol muestra `#avisoAcceso`.
+- Modal `#modalProducto` (`modal-xl`, `data-bs-backdrop="static"`, `data-bs-keyboard="false"`):
+  `<form id="frmProducto" class="needs-validation" novalidate>` con `#ProductId` hidden, `#ProductName`,
+  `#SupplierId`, `#CategoryId`, `#QuantityPerUnit`, `#UnitPrice`, `#UnitsInStock`, `#UnitsOnOrder`,
+  `#ReorderLevel`, `#Discontinued`. Botón Guardar en `.modal-footer`: `<button type="submit" form="frmProducto">`.
+- Scripts: `bootstrap.bundle.min.js`, `dataTables.min.js` (3.1.4), `dataTables.bootstrap5.min.js`,
+  `js/config.js`, `js/auth.js`, `js/tabla.js`, `js/productos.js`.
+
+1.2 Bloques literales clave de `Frontend/js/productos.js`:
+Encadenamiento y tabla DataTables (L204-310 y L614-630):
+```javascript
+async function cargarProductos() {
+    try {
+        const respuesta = await fetch(`${API_BASE_URL}/api/Products`, {
+            credentials: 'include'
+        });
+        if (manejarRespuestaSinAcceso(respuesta.status)) return;
+        if (!respuesta.ok) {
+            const mensaje = await extraerMensajeError(respuesta, 'No se pudieron cargar los productos.');
+            mostrarAlerta(mensaje, 'danger');
+            return;
+        }
+
+        const data = await respuesta.json();
+        mapaProductos.clear();
+        data.forEach(item => mapaProductos.set(item.productId, item));
+
+        if (contenidoPrincipal) contenidoPrincipal.classList.remove('d-none');
+
+        tablaProductos = actualizarOCrearDataTable(tablaProductos, '#listaProductos', {
+            entidad: 'productos',
+            data: data,
+            columns: [
+                { title: 'ID', data: 'productId', width: '5%', render: valor => Number(valor) || 0 },
+                { title: 'Producto', data: 'productName', render: (valor, type) => type === 'display' ? escapeHtml(valor) : (valor ?? '') },
+                { title: 'Proveedor', data: 'supplier', render: (valor, type) => type === 'display' ? escapeHtml(valor) : (valor ?? '') },
+                { title: 'Categoría', data: 'category', render: (valor, type) => type === 'display' ? escapeHtml(valor) : (valor ?? '') },
+                {
+                    title: 'Precio', data: 'unitPrice',
+                    render: (valor, type) => (type === 'display' || type === 'filter')
+                        ? (valor != null ? `$${parseFloat(valor).toFixed(2)}` : '$0.00')
+                        : Number(valor ?? 0)
+                },
+                { title: 'Existencia', data: 'unitsInStock', render: valor => Number(valor ?? 0) },
+                {
+                    title: 'Estado', data: 'discontinued',
+                    filtroOpciones: ['Activo', 'Descontinuado'],
+                    render: (valor, type) => {
+                        const texto = valor ? 'Descontinuado' : 'Activo';
+                        if (type !== 'display') return texto;
+                        return valor
+                            ? `<span class="badge badge-descontinuado">${texto}</span>`
+                            : `<span class="badge badge-activo">${texto}</span>`;
+                    }
+                },
+                {
+                    title: 'Acciones', data: null, orderable: false, searchable: false,
+                    render: (data, type, row) => {
+                        const id = Number(row.productId);
+                        const botonEstado = row.discontinued
+                            ? `<button type="button" class="btn btn-outline-success btn-estado-producto" data-id="${id}" title="Reactivar">
+                                   <i class="bi bi-arrow-counterclockwise"></i>
+                               </button>`
+                            : `<button type="button" class="btn btn-outline-danger btn-estado-producto" data-id="${id}" title="Descontinuar">
+                                   <i class="bi bi-slash-circle"></i>
+                               </button>`;
+                        return `
+                            <div class="btn-group btn-group-sm" role="group">
+                                <button type="button" class="btn btn-outline-primary btn-editar-producto" data-id="${id}" title="Editar">
+                                    <i class="bi bi-pencil-square"></i>
+                                </button>
+                                ${botonEstado}
+                            </div>
+                        `;
+                    }
+                }
+            ]
+        });
+    } catch (error) {
+        console.error('Error al cargar productos:', error);
+        mostrarAlerta('No se pudieron cargar los productos.', 'danger');
+    }
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+    modalProductoInstance = new bootstrap.Modal(modalProductoElement);
+    modalEstadoInstance = new bootstrap.Modal(modalEstadoElement);
+    document.getElementById('btnNuevoProducto')?.addEventListener('click', abrirModalNuevo);
+    inicializarLogout();
+
+    const autorizado = await verificarAccesoGestion();
+    if (autorizado) {
+        cargarNombreUsuario();
+        cargarProveedores(() => cargarCategorias(() => cargarProductos()));
+    }
+});
+```
+
+Validación XSS/Bootstrap y envío `POST`/`PUT` (`productos.js`, L362-497):
+```javascript
+function textoTieneContenidoPeligroso(texto) {
+    if (!texto) return false;
+    if (/[<>]/.test(texto)) return true;
+    if (/\bon\w+\s*=|javascript\s*:/i.test(texto)) return true;
+    if (/[\uD800-\uDFFF]/.test(texto)) return true;
+    return false;
+}
+```
+En el `submit` de `formProducto`: hace `trim()`, verifica `formProducto.checkValidity()` (+ `was-validated`), arma `datosProducto`, ejecuta `validarDatosProducto(datosProducto)` y envía `fetch(url, { method: esEdicion ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify(datosProducto) })`.
+
+Cambio de estado lógico con `XMLHttpRequest` (`productos.js`, L560-612):
+```javascript
+const btnConfirmarEstado = document.getElementById('btnConfirmarEstado');
+if (btnConfirmarEstado) {
+    btnConfirmarEstado.addEventListener('click', () => {
+        const id = document.getElementById('estadoProductId').value;
+        const descontinuar = document.getElementById('estadoDescontinuar').value === 'true';
+        if (!id) return;
+
+        const textoOriginal = btnConfirmarEstado.textContent;
+        btnConfirmarEstado.disabled = true;
+        btnConfirmarEstado.textContent = 'Procesando...';
+
+        const xhr = new XMLHttpRequest();
+        const metodo = descontinuar ? 'DELETE' : 'PATCH';
+        const url = descontinuar
+            ? `${API_BASE_URL}/api/Products/${id}`
+            : `${API_BASE_URL}/api/Products/${id}/reactivar`;
+
+        xhr.open(metodo, url);
+        xhr.withCredentials = true;
+
+        xhr.onload = function () {
+            modalEstadoInstance.hide();
+            if (manejarRespuestaSinAcceso(xhr.status)) return;
+
+            if (xhr.status >= 200 && xhr.status < 300) {
+                const msg = extraerMensajeErrorXhr(
+                    xhr,
+                    descontinuar ? 'Producto descontinuado correctamente.' : 'Producto reactivado correctamente.'
+                );
+                mostrarAlerta(msg, 'success');
+                cargarProductos();
+            } else {
+                const msgError = extraerMensajeErrorXhr(xhr, 'No se pudo actualizar el estado del producto.');
+                mostrarAlerta(msgError, xhr.status === 400 ? 'warning' : 'danger');
+            }
+        };
+        xhr.onerror = function () {
+            modalEstadoInstance.hide();
+            mostrarAlerta('Error de conexión al actualizar el estado del producto.', 'danger');
+        };
+        xhr.onloadend = function () {
+            btnConfirmarEstado.disabled = false;
+            btnConfirmarEstado.textContent = textoOriginal;
+        };
+        xhr.send();
+    });
+}
+```
+
+
+================================================================================
+2. GESTIÓN DE CLIENTES: CLIENTES.HTML Y JS/CLIENTES.JS
+================================================================================
+
+2.1 Estructura (`Frontend/clientes.html`, L91-157):
+- Acceso: `ROLES_PERMITIDOS = ["Empleado", "Administrador"]`.
+- `#modalCliente` (`modal-lg`) contiene `<div id="alertaModalCliente"></div>` dentro de `.modal-body`
+  para que los errores de validación y conflictos HTTP 409 se muestren dentro del modal.
+- `#customerId` usa `class="form-control text-uppercase" minlength="5" maxlength="5" pattern="[A-Za-z]{5}"`.
+
+2.2 Bloques literales clave de `Frontend/js/clientes.js` (encapsulado en IIFE `(() => { ... })()`):
+Tabla DataTables con sombreado de inactivos (`createdRow`, L217-296):
+```javascript
+    function renderizarTabla() {
+        tablaClientes = actualizarOCrearDataTable(tablaClientes, "#tablaClientes", {
+            entidad: "clientes",
+            data: clientesCache,
+            createdRow: (tr, c) => {
+                if (!Boolean(c.activo ?? c.Activo ?? true)) {
+                    tr.classList.add("table-secondary");
+                }
+            },
+            columns: [
+                {
+                    title: "ID",
+                    data: c => String(c.customerId ?? c.CustomerId ?? ""),
+                    render: (valor, type) => type === "display"
+                        ? `<span class="fw-semibold">${escapeTexto(valor)}</span>`
+                        : valor
+                },
+                {
+                    title: "Empresa",
+                    data: c => String(c.companyName ?? c.CompanyName ?? "").trim() || "Sin empresa (pendiente)",
+                    render: (valor, type) => type === "display" ? escapeTexto(valor) : valor
+                },
+                {
+                    title: "Contacto",
+                    data: c => String(c.contactName ?? c.ContactName ?? "").trim() || "—",
+                    render: (valor, type) => type === "display" ? escapeTexto(valor) : valor
+                },
+                {
+                    title: "Ciudad / País",
+                    data: c => {
+                        const ciudad = String(c.city ?? c.City ?? "").trim();
+                        const pais = String(c.country ?? c.Country ?? "").trim();
+                        return [ciudad, pais].filter(Boolean).join(", ") || "—";
+                    },
+                    render: (valor, type) => type === "display" ? escapeTexto(valor) : valor
+                },
+                {
+                    title: "Teléfono",
+                    data: c => String(c.phone ?? c.Phone ?? "").trim() || "—",
+                    render: (valor, type) => type === "display" ? escapeTexto(valor) : valor
+                },
+                {
+                    title: "Estado",
+                    data: c => Boolean(c.activo ?? c.Activo ?? true) ? "Activo" : "Dado de baja",
+                    filtroOpciones: ["Activo", "Dado de baja"],
+                    render: (valor, type) => {
+                        if (type !== "display") return valor;
+                        const clase = valor === "Activo" ? "bg-success" : "bg-danger";
+                        return `<span class="badge ${clase}">${valor}</span>`;
+                    }
+                },
+                {
+                    title: "Acciones",
+                    data: null,
+                    orderable: false,
+                    searchable: false,
+                    className: "text-end",
+                    render: (data, type, row) => {
+                        const id = escapeTexto(String(row.customerId ?? row.CustomerId ?? ""));
+                        const activo = Boolean(row.activo ?? row.Activo ?? true);
+                        const btnEstado = activo
+                            ? `<button type="button" class="btn btn-outline-danger btn-estado-cliente" data-id="${id}" title="Dar de baja">
+                                   <i class="bi bi-slash-circle"></i>
+                               </button>`
+                            : `<button type="button" class="btn btn-outline-success btn-estado-cliente" data-id="${id}" title="Reactivar">
+                                   <i class="bi bi-arrow-counterclockwise"></i>
+                               </button>`;
+                        return `
+                            <div class="btn-group btn-group-sm" role="group">
+                                <button type="button" class="btn btn-outline-primary btn-editar-cliente" data-id="${id}" title="Editar">
+                                    <i class="bi bi-pencil-square"></i>
+                                </button>
+                                ${btnEstado}
+                            </div>
+                        `;
+                    }
+                }
+            ]
+        });
+    }
+```
+
+Validación, guardado y baja lógica (`clientes.js`, L162-196 y L371-447):
+- `obtenerDatosFormulario()`: verifica `^[A-Z]{5}$` en modo `"crear"`, longitudes máximas y `window.contieneEmojis` / `window.contieneHtmlOPeligro` antes de enviar. En modo `"editar"` (`abrirModalEditar`, L353), pone `inputId.disabled = true`.
+```javascript
+    async function cambiarEstadoCliente(customerId, estaActivo) {
+        const accion = estaActivo ? "baja" : "reactivar";
+        const textoConfirmacion = estaActivo
+            ? `¿Confirmas dar de baja lógica al cliente ${customerId}?`
+            : `¿Confirmas reactivar al cliente ${customerId}?`;
+
+        if (!window.confirm(textoConfirmacion)) return;
+
+        try {
+            const resp = await fetch(
+                `${API_BASE}/api/Customers/${encodeURIComponent(customerId)}/${accion}`,
+                { method: "PATCH", credentials: "include" }
+            );
+            if (!resp.ok) {
+                const msg = await leerMensajeError(resp, "No se pudo actualizar el estado del cliente.");
+                mostrarAlerta(msg, "danger");
+                return;
+            }
+            mostrarAlerta(estaActivo ? "Cliente dado de baja lógica." : "Cliente reactivado.", "success");
+            await cargarClientes();
+        } catch {
+            mostrarAlerta("Error de conexión al cambiar el estado del cliente.", "danger");
+        }
+    }
+```
+
+
+================================================================================
+3. GESTIÓN DE VENTAS Y COMPRAS: VENTAS.HTML Y JS/VENTAS.JS
+================================================================================
+
+3.1 Vista compartida adaptativa (`Frontend/js/ventas.js`, encapsulada en IIFE):
+- Roles: `ROLES_PERMITIDOS = ["Cliente", "Empleado", "Administrador"]`.
+- `configurarVistaPorRol(rol)` (L155-170): si es `Cliente`, oculta `#navClientesItem` y `#btnNuevaVenta`, y cambia títulos a `"Mis compras"`.
+- `obtenerColumnasVentas(staff)` (L184-248): si `staff === true`, inserta la columna `"Cliente"`.
+- `renderizarTablaVentas(ventas)` (L250-263): ordena por fecha y luego ID descendente (`order: [[1, "desc"], [0, "desc"]]`).
+
+3.2 Bloques literales clave de detalle y registro (`ventas.js`, L285-421 y L520-598):
+```javascript
+    async function abrirDetalleVenta(orderId) {
+        try {
+            const resp = await fetch(`${API_BASE}/api/Orders/${encodeURIComponent(orderId)}`, {
+                method: "GET",
+                credentials: "include"
+            });
+            if (!resp.ok) {
+                const msg = await leerMensajeError(resp, "No se pudo obtener el detalle del pedido.");
+                mostrarAlerta(msg, "danger");
+                return;
+            }
+
+            const pedido = await resp.json();
+            document.getElementById("modalDetalleTitulo").textContent = `Detalle del Pedido #${pedido.orderId}`;
+
+            const infoEnvio = document.getElementById("infoEnvioDetalle");
+            if (infoEnvio) {
+                const destino = [
+                    pedido.shipName, pedido.shipAddress, pedido.shipCity,
+                    pedido.shipRegion, pedido.shipPostalCode, pedido.shipCountry
+                ].filter(Boolean).join(", ");
+                const paqueteria = pedido.shipperName || "Sin especificar";
+                const resumen = [
+                    `Destino: ${destino || "—"}`,
+                    `Paquetería: ${paqueteria}`,
+                    `Total: ${formatearMoneda(pedido.total)}`
+                ];
+                if (esStaff(usuarioActual?.rol) && pedido.employeeName) {
+                    resumen.push(`Atendió: ${pedido.employeeName}`);
+                }
+                infoEnvio.textContent = resumen.join(" | ");
+            }
+
+            const tbodyDetalle = document.getElementById("tablaDetalleBody");
+            tbodyDetalle.innerHTML = "";
+
+            const detalles = Array.isArray(pedido.detalles) ? pedido.detalles : [];
+            for (const d of detalles) {
+                const tr = document.createElement("tr");
+                const tdProd = document.createElement("td");
+                tdProd.textContent = d.productName ?? "Producto no disponible";
+                const tdPrecio = document.createElement("td");
+                tdPrecio.className = "text-end";
+                tdPrecio.textContent = formatearMoneda(d.unitPrice);
+                const tdCant = document.createElement("td");
+                tdCant.className = "text-end";
+                tdCant.textContent = String(d.quantity);
+                const tdSub = document.createElement("td");
+                tdSub.className = "text-end";
+                tdSub.textContent = formatearMoneda(d.subtotal);
+
+                tr.appendChild(tdProd);
+                tr.appendChild(tdPrecio);
+                tr.appendChild(tdCant);
+                tr.appendChild(tdSub);
+                tbodyDetalle.appendChild(tr);
+            }
+
+            if (modalDetalleInstancia) modalDetalleInstancia.show();
+        } catch {
+            mostrarAlerta("Error de conexión al consultar el detalle del pedido.", "danger");
+        }
+    }
+```
+Carga simultánea para modal Nueva Venta (`Promise.all`, L360-421):
+```javascript
+const [respClientes, respShippers, respProductos] = await Promise.all([
+    fetch(`${API_BASE}/api/Customers`, { credentials: "include" }),
+    fetch(`${API_BASE}/api/Shippers`, { credentials: "include" }),
+    fetch(`${API_BASE}/api/Products`, { credentials: "include" })
+]);
+```
+- Filtra clientes activos (`!activo` omitidos) y productos disponibles (`!(p.discontinued) && Number(p.unitsInStock ?? 0) > 0`).
+- Al seleccionar un cliente en `#selectClienteVenta` (L636-649), prellena `shipNameVenta`, `shipAddressVenta`, `shipCityVenta`, `shipRegionVenta`, `shipPostalCodeVenta` y `shipCountryVenta`.
+- Al enviar `enviarNuevaVenta` (L520-598): valida cliente, al menos 1 ítem, longitudes y anti-XSS/emojis en envío, manda `POST /api/Orders` mostrando errores dentro de `#alertaModalNuevaVenta` y luego actualiza tabla y stock con `await Promise.all([cargarVentas(), cargarCatalogoParaVenta()])`.
+
+
+================================================================================
+4. GESTIÓN DE USUARIOS Y EMPLEADOS: USUARIOS.HTML Y JS/USUARIOS.JS
+================================================================================
+
+4.1 Exclusivo Administrador (`Frontend/usuarios.html` y `Frontend/js/usuarios.js`):
+- `DOMContentLoaded` (L543-571): ejecuta `const usuarioActual = await verificarAccesoPorRol(['Administrador']);`,
+  guarda `adminEnSesionId = usuarioActual.id` y revela `#contenidoProtegido`.
+- Botones `#btnNuevoEmpleado` y `#btnNuevoAdmin`: ambos llaman `abrirModalPersonal('Empleado'|'Administrador')`,
+  fijan `#EmpRol` y ajustan título y texto del botón (`Guardar Empleado` vs `Guardar Administrador`).
+
+4.2 Bloques literales clave de `Frontend/js/usuarios.js`:
+Validación local de fechas y mayoría de edad (L16-36, 93-135, 240-249):
+```javascript
+function parsearFechaLocal(valor) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(valor)) return null;
+    const [anio, mes, dia] = valor.split('-').map(Number);
+    const fecha = new Date(anio, mes - 1, dia);
+    if (fecha.getFullYear() !== anio || fecha.getMonth() !== mes - 1 || fecha.getDate() !== dia) {
+        return null;
+    }
+    return fecha;
+}
+
+// Dentro de REGLAS_EMPLEADO:
+    {
+        id: 'EmpBirthDate',
+        etiqueta: 'Fecha de nacimiento',
+        requerido: false,
+        validadorExtra: valor => {
+            const fecha = parsearFechaLocal(valor);
+            if (!fecha || fecha.getFullYear() < 1900) {
+                return 'Selecciona una fecha de nacimiento válida (el empleado debe ser mayor de 18 años).';
+            }
+            const hoy = obtenerFechaHoyLocal();
+            if (fecha >= hoy) {
+                return 'Selecciona una fecha de nacimiento válida (el empleado debe ser mayor de 18 años).';
+            }
+            const limite18 = new Date(hoy.getFullYear() - 18, hoy.getMonth(), hoy.getDate());
+            if (fecha > limite18) {
+                return 'Selecciona una fecha de nacimiento válida (el empleado debe ser mayor de 18 años).';
+            }
+            return null;
+        }
+    },
+    {
+        id: 'EmpHireDate',
+        etiqueta: 'Fecha de contratación',
+        requerido: false,
+        validadorExtra: valor => {
+            const fecha = parsearFechaLocal(valor);
+            if (!fecha || fecha.getFullYear() < 1900) {
+                return 'Selecciona una fecha de contratación válida (debe ser posterior a la fecha de nacimiento).';
+            }
+            const hoy = obtenerFechaHoyLocal();
+            const limiteFuturo = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() + 30);
+            if (fecha > limiteFuturo) {
+                return 'Selecciona una fecha de contratación válida (debe ser posterior a la fecha de nacimiento).';
+            }
+            const birthVal = document.getElementById('EmpBirthDate').value;
+            if (birthVal) {
+                const fechaNac = parsearFechaLocal(birthVal);
+                if (fechaNac && fecha <= fechaNac) {
+                    return 'Selecciona una fecha de contratación válida (debe ser posterior a la fecha de nacimiento).';
+                }
+            }
+            return null;
+        }
+    },
+```
+
+Protección visual contra auto-desactivación en DataTables + envío dual Admin/Empleado (`usuarios.js`, L302-315 y L404-447):
+```javascript
+// En columna Acciones de renderizarTablaUsuarios():
+render: (data, type, usuario) => {
+    if (usuario.id === adminEnSesionId && usuario.activo) {
+        return '<span class="text-secondary small">Sesión actual</span>';
+    }
+    const id = Number(usuario.id);
+    const clase = usuario.activo ? 'btn-outline-danger' : 'btn-outline-success';
+    const icono = usuario.activo ? 'bi-slash-circle' : 'bi-arrow-counterclockwise';
+    const texto = usuario.activo ? 'Desactivar' : 'Reactivar';
+    return `
+        <button type="button" class="btn ${clase} btn-sm btn-estado-usuario" data-id="${id}">
+            <i class="bi ${icono} me-1"></i>${texto}
+        </button>
+    `;
+}
+
+// Al hacer submit en frmEmpleado:
+const rolSeleccionado = selectEmpRol && selectEmpRol.value === 'Administrador'
+    ? 'Administrador'
+    : 'Empleado';
+const esAdmin = rolSeleccionado === 'Administrador';
+const endpoint = esAdmin
+    ? `${API_BASE_URL}/api/Users/administradores`
+    : `${API_BASE_URL}/api/Users/empleados`;
+```
+Y para cambiar estado (`btnConfirmarEstado`, L510-515): `fetch(`${API_BASE_URL}/api/Users/${id}/estado`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ activo: nuevoActivo }) })`.
+
+
+================================================================================
+5. DESPLIEGUE COMPLETO EN PRODUCCIÓN (AZURE VM + IIS + MYSQL + HTTPS + GOOGLE)
+================================================================================
+
+ARQUITECTURA DE RED EN PRODUCCIÓN:
+- Servidor: Máquina Virtual en Microsoft Azure con Windows Server (IP pública: `20.118.186.85`).
+- Dominio en Porkbun: `tiendanorthwind.lol`.
+- Registros DNS Tipo `A`:
+  * `tiendanorthwind.lol` -> `20.118.186.85` (Sitio Frontend estático en IIS)
+  * `api.tiendanorthwind.lol` -> `20.118.186.85` (Sitio API ASP.NET Core 8 en IIS)
+- Puertos en Network Security Group (NSG) de Azure + Firewall Windows:
+  * `80` (HTTP para validación ACME / redirección) y `443` (HTTPS).
+
+5.1 BASE DE DATOS MYSQL EN PRODUCCIÓN:
+- MySQL 8.0 en la VM con base de datos `nwind`.
+- Script `nwind_prod.sql`: al exportar con `mysqldump`, se limpiaron las cláusulas `DEFINER=` en vistas/triggers/rutinas para poder importarlo sin errores de privilegios `SUPER`, asegurando todas las tablas + migraciones (`Usuarios`, `customers.Activo`/`FechaBaja`, `UltimoIntentoFallido`).
+
+5.2 RUNTIME Y HOSTING EN IIS (`APINwind8/APINwind/web.config` y `Frontend/web.config`):
+1. Se instaló **.NET 8 Hosting Bundle (`dotnet-hosting-win.exe`)** en la VM y se ejecutó `iisreset`, habilitando **AspNetCoreModuleV2 (ANCM)** para ejecutar `APINwind.dll` en modo `inprocess`.
+2. Sitio Frontend (`https://tiendanorthwind.lol`): apunta a `Frontend/` e incluye `Frontend/web.config` (L1-13):
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <system.webServer>
+    <httpProtocol>
+      <customHeaders>
+        <add name="X-Frame-Options" value="DENY" />
+        <add name="Content-Security-Policy" value="frame-ancestors 'none'" />
+        <add name="X-Content-Type-Options" value="nosniff" />
+        <add name="Referrer-Policy" value="strict-origin-when-cross-origin" />
+      </customHeaders>
+    </httpProtocol>
+  </system.webServer>
+</configuration>
+```
+3. Sitio Backend (`https://api.tiendanorthwind.lol`): apunta al `dotnet publish -c Release` e incluye `APINwind8/APINwind/web.config` (L1-16):
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <location path="." inheritInChildApplications="false">
+    <system.webServer>
+      <handlers>
+        <add name="aspNetCore" path="*" verb="*" modules="AspNetCoreModuleV2" resourceType="Unspecified" />
+      </handlers>
+      <aspNetCore processPath="dotnet" arguments=".\APINwind.dll" stdoutLogEnabled="false" stdoutLogFile=".\logs\stdout" hostingModel="inprocess" />
+      <security>
+        <requestFiltering>
+          <requestLimits maxQueryString="8192" maxUrl="8192" />
+        </requestFiltering>
+      </security>
+    </system.webServer>
+  </location>
+</configuration>
+```
+**ERROR REAL RESUELTO CON `web.config`:**
+En producción, `GET https://api.tiendanorthwind.lol/auth/GoogleOAuth/google?returnUrl=...&captchaToken=...`
+lanzaba en IIS **404 - File or directory not found (404.15 Query String too long)** antes de llegar a .NET, porque el `captchaToken` de reCAPTCHA superaba el límite por defecto de IIS (`maxQueryString` = 2048 bytes). Subirlo a `8192` bytes resolvió el fallo.
+
+5.3 VARIABLES / CLAVES DE CONFIGURACIÓN EN PRODUCCIÓN:
+Claves leídas desde `IConfiguration` (`Program.cs`, `CaptchaService.cs`, `FrontendOriginOptions.cs`;
+en desarrollo guardadas con `dotnet user-secrets` bajo `UserSecretsId` `0a660435-7717-4578-8eeb-b98affb4906b`,
+y en la VM mediante `appsettings.Production.json` / variables de entorno IIS):
+- `ConnectionStrings:ConexionNwind`
+- `Frontend:DefaultLoginUrl` -> `"https://tiendanorthwind.lol/login.html"`
+- `Frontend:AllowedOrigins` -> `["https://tiendanorthwind.lol"]`
+- `Authentication:Google:ClientId`
+- `Authentication:Google:ClientSecret`
+- `Captcha:SecretKey` (opcionalmente `Captcha:Provider`, default Google reCAPTCHA)
+Y en Frontend (`js/config.js` L1-5), detecta automáticamente que no está en `localhost`/`127.0.0.1` y usa `https://api.tiendanorthwind.lol`.
+
+5.4 SSL / HTTPS CON `simple-acme` Y GOOGLE CLOUD / RECAPTCHA PRODUCCIÓN:
+- Certificados Let's Encrypt gratuitos emitidos en la VM con `simple-acme` (`wacs.exe`) para `tiendanorthwind.lol` y `api.tiendanorthwind.lol` en el puerto 443.
+- `Program.cs` habilita `app.UseForwardedHeaders()` (`XForwardedFor | XForwardedProto | XForwardedHost`, `KnownNetworks.Clear()`, `KnownProxies.Clear()`) antes de `UseHttpsRedirection()`.
+- **Google reCAPTCHA v2 Admin**: agregar `tiendanorthwind.lol` en los dominios permitidos de la site key.
+- **Google Auth Platform**:
+  * Orígenes JS autorizados: `https://tiendanorthwind.lol` (y `http://localhost:5500`).
+  * URI de redirección autorizados: `https://api.tiendanorthwind.lol/signin-google`.
+  * Información de la marca + Público -> **"Publicar app"**: para salir de modo "Prueba" (máximo 100 testers) y aceptar cualquier correo de Google, requiere configurar nombre de app, correo de soporte, página principal (`https://tiendanorthwind.lol/login.html`) y Política de Privacidad (`https://tiendanorthwind.lol/privacidad.html`).
+
+
+================================================================================
+6. PREGUNTAS "A LA YUGULAR" DE ESTA SECCIÓN (Y CÓMO RESPONDERLAS)
+================================================================================
+
+P1: "¿Por qué salió Error 404 en IIS al darle clic a 'Iniciar sesión con Google' en producción?"
+R: "IIS bloqueó la petición con 404.15 (Query String Too Long) antes de pasarla a ASP.NET Core, porque en `login.js` línea 121 enviamos `captchaToken` dentro del query string GET a `/auth/GoogleOAuth/google`, y el token de reCAPTCHA supera los 2048 bytes por defecto de IIS. Lo corregimos en `APINwind8/APINwind/web.config` líneas 9-13 con `<requestLimits maxQueryString="8192" maxUrl="8192" />`."
+
+P2: "¿Por qué en `clientes.html` y `ventas.html` pusieron divs de alerta dentro del modal?"
+R: "Cuando un modal Bootstrap está abierto, `.modal-backdrop` oscurece el fondo y oculta `#alertaContenedor`. Con `<div id="alertaModalCliente">` y `<div id="alertaModalNuevaVenta">` dentro de `.modal-body`, errores como cliente duplicado o stock insuficiente se muestran justo encima de los campos sin cerrar el modal."
+
+P3: "¿Cómo evitan que `new Date('2000-01-01')` dé un día antes al validar edad en `usuarios.js`?"
+R: "`new Date('YYYY-MM-DD')` se interpreta en UTC y en México (UTC-6) retrocede a las 18:00 del día anterior. Por eso `parsearFechaLocal` (`usuarios.js` L28-36) divide la cadena por `-` y construye `new Date(anio, mes - 1, dia)` en hora local exacta."
+
+P4: "¿Por qué `clientes.js` y `ventas.js` están envueltos en `(() => { ... })();`?"
+R: "Es una IIFE (Immediately Invoked Function Expression) que aísla las variables y helpers internos (`API_BASE`, `mostrarAlerta`, `leerMensajeError`, `esStaff`) dentro de su propio scope léxico para no contaminar `window` ni chocar con funciones globales definidas en `auth.js`."

@@ -1,0 +1,1020 @@
+================================================================================
+GUÍA DE ESTUDIO 06: FRONTEND NÚCLEO (CONFIG, AUTH.JS, TABLA.JS), BOOTSTRAP Y FETCH/XHR
+Proyecto: Tienda Northwind (Frontend)
+================================================================================
+
+PROPÓSITO DE ESTE DOCUMENTO:
+Explica a lujo de detalle la capa compartida de JavaScript del Frontend y las
+tecnologías base de UI/comunicación para que no quede ni una sola duda conceptual
+ni de sintaxis:
+1) `Frontend/js/config.js` (cambio automático localhost vs producción).
+2) `Frontend/js/auth.js` completo (660 líneas: regex, XSS, alertas Bootstrap, sesión,
+   guardas por rol, menú dinámico, logout, Google reCAPTCHA y motor de validación en vivo).
+3) `Frontend/js/tabla.js` completo (161 líneas: DataTables 3.1.4 + Bootstrap 5 +
+   Bootstrap Icons + filtros por columna en `<thead>` con `{ exact: true }`).
+4) Referencia explícita de Bootstrap 5.3.8 y Bootstrap Icons 1.11.3 usados en el proyecto.
+5) Referencia explícita de `fetch()` vs `XMLHttpRequest` con cookies cross-origin.
+
+================================================================================
+1. CONFIG.JS (CONMUTACIÓN LOCAL VS PRODUCCIÓN)
+================================================================================
+
+Archivo: Frontend/js/config.js (Líneas 1-5 COMPLETO)
+```javascript
+const esEntornoLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+
+const API_PRODUCCION_URL = 'https://api.tiendanorthwind.lol';
+
+const API_BASE_URL = esEntornoLocal ? 'https://localhost:7192' : API_PRODUCCION_URL;
+```
+Cómo funciona:
+- En cada página HTML se carga `<script src="js/config.js"></script>` ANTES que cualquier
+  otro script propio (`auth.js`, `login.js`, `productos.js`, etc.).
+- Si abres el proyecto localmente (`http://localhost:5500` o `127.0.0.1:5500`),
+  `API_BASE_URL` vale `'https://localhost:7192'`.
+- Cuando se sube a IIS en producción bajo `https://tiendanorthwind.lol`, automáticamente
+  apunta a `'https://api.tiendanorthwind.lol'` sin tener que recompilar ni editar código.
+- Nota: `catalogo.js`, `clientes.js` y `ventas.js` envuelven esto en un helper/IIFE
+  (`getApiBaseUrl()` o `API_BASE`) que primero comprueba `window.APP_CONFIG?.apiBaseUrl`,
+  luego `API_BASE_URL` (de `config.js`) y como fallback `'https://localhost:7192'`.
+
+
+================================================================================
+2. NÚCLEO COMPARTIDO: FRONTEND/JS/AUTH.JS (LÍNEAS 1-660 COMPLETO)
+================================================================================
+
+```javascript
+// Clave pública para Google reCAPTCHA v2
+const RECAPTCHA_SITE_KEY = '6LdU1T4uAAAAANRejDCi8_QXfPCR_WOJBCp9RUYu';
+
+const PATRONES_VALIDACION = {
+    contrasena: /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$/,
+    email: /^[a-zA-Z0-9._-]{3,64}@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,10}$/,
+    nombrePersona: /^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9\s'’-]*$/,
+    empresaComercial: /^(?=.*[A-Za-zÁÉÍÓÚÜÑáéíóúüñ])[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9\s&.,'’/#()-]+$/,
+    cargoPuesto: /^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9\s.,/-]*$/,
+    telefono10Digitos: /^\d{10}$/,
+    extension: /^\d{1,4}$/,
+    direccion: /^(?=.*[A-Za-zÁÉÍÓÚÜÑáéíóúüñ])[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9\s.,/-]+(?:\s*#\s*\d+)?$/,
+    codigoPostal: /^(?=.*\d)[A-Za-z0-9\s-]{5,10}$/,
+    ubicacionSinNumeros: /^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ\s.-]*$/
+};
+
+const PATRON_EMOJIS = /[\p{Extended_Pictographic}\u{1F000}-\u{1FAFF}]/u;
+
+const PATRON_CONTRASENA_SEGURA = PATRONES_VALIDACION.contrasena;
+const PATRON_CORREO = PATRONES_VALIDACION.email;
+
+let usuarioSesionActual = null;
+
+function escapeHtml(texto) {
+    if (texto === null || texto === undefined) return '';
+    return String(texto)
+        .replace(/&/g, '&amp;')
+        .replace(/'/g, '&#39;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
+
+function contieneEmojis(texto) {
+    if (!texto) return false;
+    return PATRON_EMOJIS.test(String(texto));
+}
+
+function contieneHtmlOPeligro(texto) {
+    if (!texto) return false;
+    const str = String(texto);
+    if (str.includes('<') || str.includes('>')) return true;
+    return /\b(javascript|vbscript)\s*:|data\s*:\s*text\/html|\bon[a-z]+\s*=/i.test(str);
+}
+
+// Muestra una alerta usando textContent
+function mostrarAlertaSegura(contenedorId, mensaje, tipo = 'danger', autoCerrarMs = 0) {
+    const contenedor = document.getElementById(contenedorId)
+        || document.getElementById('contenedorAlertas')
+        || document.getElementById('alertaContenedor');
+    if (!contenedor) return;
+
+    const tiposPermitidos = ['primary', 'secondary', 'success', 'danger', 'warning', 'info', 'light', 'dark'];
+    const tipoSeguro = tiposPermitidos.includes(tipo) ? tipo : 'danger';
+
+    contenedor.textContent = '';
+
+    const alerta = document.createElement('div');
+    alerta.className = `alert alert-${tipoSeguro} alert-dismissible fade show shadow-sm`;
+    alerta.setAttribute('role', 'alert');
+
+    const spanMensaje = document.createElement('span');
+    spanMensaje.textContent = mensaje ? String(mensaje) : 'Ocurrió un error inesperado.';
+
+    const botonCerrar = document.createElement('button');
+    botonCerrar.type = 'button';
+    botonCerrar.className = 'btn-close';
+    botonCerrar.setAttribute('data-bs-dismiss', 'alert');
+    botonCerrar.setAttribute('aria-label', 'Cerrar');
+
+    alerta.appendChild(spanMensaje);
+    alerta.appendChild(botonCerrar);
+    contenedor.appendChild(alerta);
+
+    if (autoCerrarMs > 0 && typeof bootstrap !== 'undefined') {
+        setTimeout(() => {
+            if (alerta.isConnected) {
+                const bsAlert = bootstrap.Alert.getOrCreateInstance(alerta);
+                bsAlert.close();
+            }
+        }, autoCerrarMs);
+    }
+}
+
+async function leerMensajeError(respuesta, mensajePorDefecto = 'Ocurrió un error al procesar la solicitud.') {
+    try {
+        const data = await respuesta.json();
+        if (data && typeof data.mensaje === 'string' && data.mensaje.trim()) {
+            return data.mensaje;
+        }
+        if (data && typeof data.message === 'string' && data.message.trim()) {
+            return data.message;
+        }
+    } catch {
+        // Si no trae JSON válido devuelve el mensaje por defecto
+    }
+    return mensajePorDefecto;
+}
+
+function obtenerRutaInicioPorRol(rol, perfilCompleto = true) {
+    if (rol === 'Cliente') {
+        return perfilCompleto === false ? 'perfil.html?completar=1' : 'catalogo.html';
+    }
+    if (rol === 'Empleado' || rol === 'Administrador') return 'index.html';
+    return 'login.html';
+}
+
+function redirigirSegunRol(rol, perfilCompleto = true) {
+    window.location.href = obtenerRutaInicioPorRol(rol, perfilCompleto);
+}
+
+// Consulta la sesión actual directo al servidor
+async function obtenerSesionActual() {
+    try {
+        const respuesta = await fetch(`${API_BASE_URL}/api/Auth/me`, {
+            credentials: 'include'
+        });
+
+        if (respuesta.status === 401 || respuesta.status === 403) {
+            const mensaje = respuesta.status === 403
+                ? await leerMensajeError(respuesta, 'Tu cuenta se encuentra desactivada.')
+                : null;
+            return { autenticado: false, status: respuesta.status, mensaje, usuario: null };
+        }
+
+        if (!respuesta.ok) {
+            return { autenticado: false, status: respuesta.status, mensaje: null, usuario: null };
+        }
+
+        const usuario = await respuesta.json();
+        usuarioSesionActual = usuario;
+        return { autenticado: true, status: 200, mensaje: null, usuario };
+    } catch (error) {
+        console.error('Error al consultar la sesión actual:', error);
+        return { autenticado: false, status: 0, mensaje: null, usuario: null };
+    }
+}
+
+function aplicarMenuPorRol(rol) {
+    const elementosConRoles = document.querySelectorAll('[data-roles]');
+    elementosConRoles.forEach(el => {
+        const permitidos = (el.getAttribute('data-roles') || '')
+            .split(',')
+            .map(r => r.trim())
+            .filter(Boolean);
+
+        if (permitidos.length > 0 && !permitidos.includes(rol)) {
+            el.classList.add('d-none');
+        } else {
+            el.classList.remove('d-none');
+        }
+    });
+
+    const navLista = document.querySelector('#navbarContenido .navbar-nav');
+    if (!navLista) return;
+
+    if (rol === 'Cliente') {
+        const enlaceProductos = navLista.querySelector('a[href="index.html"]');
+        const itemProductos = enlaceProductos ? enlaceProductos.closest('.nav-item') : null;
+        if (itemProductos) itemProductos.classList.add('d-none');
+
+        const enlaceClientes = navLista.querySelector('a[href="clientes.html"]');
+        const itemClientes = enlaceClientes ? enlaceClientes.closest('.nav-item') : null;
+        if (itemClientes) itemClientes.classList.add('d-none');
+
+        const enlaceVentas = navLista.querySelector('a[href="ventas.html"]');
+        if (enlaceVentas) {
+            enlaceVentas.textContent = '';
+            const iconoCompras = document.createElement('i');
+            iconoCompras.className = 'bi bi-bag-check me-1';
+            enlaceVentas.appendChild(iconoCompras);
+            enlaceVentas.appendChild(document.createTextNode('Mis compras'));
+        }
+    }
+
+    if (rol === 'Administrador' && !navLista.querySelector('a[href="usuarios.html"]')) {
+        const li = document.createElement('li');
+        li.className = 'nav-item';
+
+        const a = document.createElement('a');
+        a.className = 'nav-link';
+        a.href = 'usuarios.html';
+
+        const icon = document.createElement('i');
+        icon.className = 'bi bi-people me-1';
+
+        a.appendChild(icon);
+        a.appendChild(document.createTextNode('Usuarios'));
+        li.appendChild(a);
+        navLista.appendChild(li);
+    }
+
+    if (rol === 'Cliente' && !navLista.querySelector('a[href="perfil.html"]')) {
+        const li = document.createElement('li');
+        li.className = 'nav-item';
+
+        const a = document.createElement('a');
+        a.className = 'nav-link';
+        a.href = 'perfil.html';
+
+        const icon = document.createElement('i');
+        icon.className = 'bi bi-person-vcard me-1';
+
+        a.appendChild(icon);
+        a.appendChild(document.createTextNode('Mi perfil'));
+        li.appendChild(a);
+        navLista.appendChild(li);
+    }
+}
+
+function obtenerClaseBadgeRol(rol) {
+    if (rol === 'Administrador') return 'badge rounded-pill bg-warning text-dark ms-2';
+    if (rol === 'Empleado') return 'badge rounded-pill bg-info text-dark ms-2';
+    return 'badge rounded-pill bg-light text-dark ms-2';
+}
+
+function mostrarBannerPerfilIncompleto(usuario) {
+    if (!usuario || usuario.rol !== 'Cliente' || usuario.perfilCompleto !== false) {
+        return;
+    }
+    if (window.location.pathname.toLowerCase().endsWith('/perfil.html')) {
+        return;
+    }
+    if (document.getElementById('bannerCompletarPerfil')) {
+        return;
+    }
+
+    const contenedor = document.getElementById('contenedorAlertas') || document.getElementById('alertaContenedor');
+    if (!contenedor || !contenedor.parentElement) return;
+
+    const banner = document.createElement('div');
+    banner.id = 'bannerCompletarPerfil';
+    banner.className = 'alert alert-warning d-flex flex-wrap justify-content-between align-items-center gap-2 shadow-sm mb-3';
+    banner.setAttribute('role', 'alert');
+
+    const texto = document.createElement('span');
+    texto.textContent = 'Completa tus datos de empresa y teléfono para poder finalizar pedidos.';
+
+    const enlace = document.createElement('a');
+    enlace.href = 'perfil.html?completar=1';
+    enlace.className = 'btn btn-sm btn-warning fw-semibold';
+    enlace.textContent = 'Completar perfil';
+
+    banner.appendChild(texto);
+    banner.appendChild(enlace);
+    contenedor.parentElement.insertBefore(banner, contenedor);
+}
+
+function actualizarBarraUsuario(usuario) {
+    if (!usuario) return;
+    const usuarioInfo = document.getElementById('usuarioInfo');
+    const usuarioNombre = document.getElementById('usuarioNombre');
+
+    if (usuarioNombre) {
+        usuarioNombre.textContent = usuario.nombre || usuario.email || '';
+    }
+    if (usuarioInfo) {
+        let rolBadge = document.getElementById('usuarioRolBadge');
+        if (!rolBadge) {
+            rolBadge = document.createElement('span');
+            rolBadge.id = 'usuarioRolBadge';
+            usuarioInfo.appendChild(rolBadge);
+        }
+        rolBadge.className = obtenerClaseBadgeRol(usuario.rol);
+        rolBadge.textContent = usuario.rol || '';
+
+        if (usuario.rol === 'Cliente') {
+            usuarioInfo.style.cursor = 'pointer';
+            usuarioInfo.title = 'Ver o editar mi perfil';
+            if (usuarioInfo.dataset.perfilBound !== '1') {
+                usuarioInfo.dataset.perfilBound = '1';
+                usuarioInfo.addEventListener('click', () => {
+                    if (!window.location.pathname.toLowerCase().endsWith('/perfil.html')) {
+                        window.location.href = 'perfil.html';
+                    }
+                });
+            }
+        }
+
+        usuarioInfo.classList.remove('d-none');
+    }
+
+    const brandLink = document.querySelector('.navbar-brand');
+    if (brandLink) {
+        brandLink.setAttribute('href', obtenerRutaInicioPorRol(usuario.rol));
+    }
+
+    aplicarMenuPorRol(usuario.rol);
+}
+
+// Valida la sesión y revisa si el rol puede acceder a la vista
+async function verificarAccesoPorRol(rolesPermitidos = null) {
+    const resultado = await obtenerSesionActual();
+
+    if (!resultado.autenticado || !resultado.usuario) {
+        const destino = resultado.mensaje
+            ? `login.html?error=${encodeURIComponent(resultado.mensaje)}`
+            : 'login.html';
+        window.location.href = destino;
+        return null;
+    }
+
+    const usuario = resultado.usuario;
+    actualizarBarraUsuario(usuario);
+
+    if (Array.isArray(rolesPermitidos) && rolesPermitidos.length > 0 && !rolesPermitidos.includes(usuario.rol)) {
+        mostrarAlertaSegura(
+            'contenedorAlertas',
+            'Acceso denegado: no tienes permisos para ver esta página.',
+            'danger'
+        );
+        setTimeout(() => {
+            redirigirSegunRol(usuario.rol, usuario.perfilCompleto);
+        }, 900);
+        return null;
+    }
+
+    mostrarBannerPerfilIncompleto(usuario);
+    return usuario;
+}
+
+async function verificarSesion(rolesPermitidos = null) {
+    return verificarAccesoPorRol(rolesPermitidos);
+}
+
+async function cargarNombreUsuario() {
+    if (usuarioSesionActual) {
+        actualizarBarraUsuario(usuarioSesionActual);
+        return;
+    }
+
+    const resultado = await obtenerSesionActual();
+    if (resultado.autenticado && resultado.usuario) {
+        actualizarBarraUsuario(resultado.usuario);
+    }
+}
+
+function inicializarLogout() {
+    const botones = [
+        document.getElementById('btnCerrarSesion'),
+        document.getElementById('btnLogout')
+    ].filter(Boolean);
+
+    botones.forEach(btnCerrar => {
+        if (btnCerrar.dataset.logoutBound === '1') return;
+        btnCerrar.dataset.logoutBound = '1';
+        btnCerrar.addEventListener('click', async () => {
+            btnCerrar.disabled = true;
+            try {
+                await fetch(`${API_BASE_URL}/api/Auth/logout`, {
+                    method: 'POST',
+                    credentials: 'include'
+                });
+            } catch (error) {
+                console.error('Error al cerrar sesión:', error);
+            } finally {
+                usuarioSesionActual = null;
+                window.location.href = 'login.html';
+            }
+        });
+    });
+}
+
+let recaptchaWidgetId = null;
+
+// Carga e inicializa el widget de reCAPTCHA v2
+function inicializarRecaptcha(containerId) {
+    const intentarRender = () => {
+        const contenedor = document.getElementById(containerId);
+        if (!contenedor || typeof grecaptcha === 'undefined' || typeof grecaptcha.render !== 'function') {
+            return false;
+        }
+        if (recaptchaWidgetId === null) {
+            recaptchaWidgetId = grecaptcha.render(contenedor, { sitekey: RECAPTCHA_SITE_KEY });
+        }
+        return true;
+    };
+
+    window.onRecaptchaApiLoad = () => {
+        intentarRender();
+    };
+
+    if (!intentarRender()) {
+        const intervalo = setInterval(() => {
+            if (intentarRender()) {
+                clearInterval(intervalo);
+            }
+        }, 150);
+        setTimeout(() => clearInterval(intervalo), 15000);
+    }
+}
+
+function obtenerTokenRecaptcha() {
+    if (typeof grecaptcha === 'undefined' || recaptchaWidgetId === null) return '';
+    try {
+        return grecaptcha.getResponse(recaptchaWidgetId) || '';
+    } catch {
+        return '';
+    }
+}
+
+function reiniciarRecaptcha() {
+    if (typeof grecaptcha !== 'undefined' && recaptchaWidgetId !== null) {
+        try {
+            grecaptcha.reset(recaptchaWidgetId);
+        } catch {
+            // Ignora si el widget fue eliminado del DOM
+        }
+    }
+}
+
+function obtenerElementoFeedback(input) {
+    if (!input) return null;
+    if (input.parentElement) {
+        const directo = input.parentElement.querySelector('.invalid-feedback');
+        if (directo) return directo;
+    }
+    const grupo = input.closest('.mb-3, .mb-2');
+    return grupo ? grupo.querySelector('.invalid-feedback') : null;
+}
+
+function establecerEstadoCampo(input, errorMensaje, permitirNeutralSiVacio = false) {
+    if (!input) return errorMensaje;
+
+    const feedback = obtenerElementoFeedback(input);
+
+    if (errorMensaje) {
+        input.classList.remove('is-valid');
+        input.classList.add('is-invalid');
+        input.setCustomValidity(errorMensaje);
+        if (feedback) feedback.textContent = errorMensaje;
+        return errorMensaje;
+    }
+
+    input.classList.remove('is-invalid');
+    input.setCustomValidity('');
+
+    if (permitirNeutralSiVacio && input.value.trim() === '') {
+        input.classList.remove('is-valid');
+    } else {
+        input.classList.add('is-valid');
+    }
+
+    return null;
+}
+
+function evaluarReglaCampo(regla) {
+    const input = document.getElementById(regla.id);
+    if (!input) return null;
+
+    const valor = regla.sinTrim ? input.value : input.value.trim();
+
+    if (!valor) {
+        if (regla.requerido) {
+            return establecerEstadoCampo(input, regla.mensajeRequerido || `El campo ${regla.etiqueta} es obligatorio.`);
+        }
+        return establecerEstadoCampo(input, null, true);
+    }
+
+    if (contieneEmojis(valor)) {
+        return establecerEstadoCampo(input, regla.mensajeEmoji || 'No se permiten emojis ni símbolos especiales en este campo.');
+    }
+
+    if (!regla.sinXss && contieneHtmlOPeligro(valor)) {
+        return establecerEstadoCampo(input, regla.mensajeHtml || 'No se permiten emojis ni símbolos especiales en este campo.');
+    }
+
+    if (regla.min && valor.length < regla.min) {
+        return establecerEstadoCampo(
+            input,
+            regla.mensajeLongitud || `El campo ${regla.etiqueta} debe tener al menos ${regla.min} caracteres.`
+        );
+    }
+
+    if (regla.max && valor.length > regla.max) {
+        return establecerEstadoCampo(
+            input,
+            regla.mensajeLongitud || `El campo ${regla.etiqueta} no puede exceder ${regla.max} caracteres.`
+        );
+    }
+
+    if (regla.patron && !regla.patron.test(valor)) {
+        return establecerEstadoCampo(input, regla.mensajePatron || `El formato de ${regla.etiqueta} no es válido.`);
+    }
+
+    if (typeof regla.validadorExtra === 'function') {
+        const errorExtra = regla.validadorExtra(valor, input);
+        if (errorExtra) {
+            return establecerEstadoCampo(input, errorExtra);
+        }
+    }
+
+    return establecerEstadoCampo(input, null, !regla.requerido);
+}
+
+function validarCamposTexto(reglas) {
+    let primerError = null;
+    for (const regla of reglas) {
+        const err = evaluarReglaCampo(regla);
+        if (err && !primerError) {
+            primerError = err;
+        }
+    }
+    return primerError;
+}
+
+function inicializarValidacionEnTiempoReal(reglas) {
+    reglas.forEach(regla => {
+        const input = document.getElementById(regla.id);
+        if (!input) return;
+
+        const alEscribir = () => {
+            input.dataset.tocado = '1';
+            evaluarReglaCampo(regla);
+        };
+
+        const alPerderFoco = () => {
+            if (!input.value.trim() && input.dataset.tocado !== '1') {
+                return;
+            }
+            evaluarReglaCampo(regla);
+        };
+
+        input.addEventListener('input', alEscribir);
+        input.addEventListener('change', alEscribir);
+        input.addEventListener('blur', alPerderFoco);
+    });
+}
+
+// Valida en conjunto la contraseña y su confirmación
+function configurarParContrasena(passwordId, confirmId) {
+    const passInput = document.getElementById(passwordId);
+    const confInput = document.getElementById(confirmId);
+
+    const evaluarPassword = (forzarEvaluacion = true) => {
+        if (!passInput) return 'La contraseña es obligatoria.';
+        const val = passInput.value;
+
+        if (!forzarEvaluacion && val === '' && passInput.dataset.tocado !== '1') {
+            passInput.classList.remove('is-valid', 'is-invalid');
+            passInput.setCustomValidity('');
+            return null;
+        }
+
+        if (!val) {
+            return establecerEstadoCampo(passInput, 'La contraseña es obligatoria.');
+        }
+        if (contieneEmojis(val)) {
+            return establecerEstadoCampo(passInput, 'No se permiten emojis ni símbolos especiales en este campo.');
+        }
+        if (val.length < 8 || val.length > 100 || !PATRONES_VALIDACION.contrasena.test(val)) {
+            return establecerEstadoCampo(
+                passInput,
+                'La contraseña debe tener al menos 8 caracteres, incluyendo una letra mayúscula, una minúscula y un número.'
+            );
+        }
+        return establecerEstadoCampo(passInput, null);
+    };
+
+    const evaluarConfirmacion = (forzarEvaluacion = false) => {
+        if (!confInput) return null;
+        const passVal = passInput ? passInput.value : '';
+        const confVal = confInput.value;
+        const passEsValida = Boolean(
+            passVal &&
+            !contieneEmojis(passVal) &&
+            passVal.length >= 8 &&
+            passVal.length <= 100 &&
+            PATRONES_VALIDACION.contrasena.test(passVal)
+        );
+
+        if (!forzarEvaluacion && confVal === '' && confInput.dataset.tocado !== '1') {
+            confInput.classList.remove('is-valid', 'is-invalid');
+            confInput.setCustomValidity('');
+            return null;
+        }
+
+        if (contieneEmojis(confVal)) {
+            return establecerEstadoCampo(confInput, 'No se permiten emojis ni símbolos especiales en este campo.');
+        }
+
+        // Nunca marcar verde si la contraseña principal está vacía o es inválida
+        if (!passEsValida) {
+            return establecerEstadoCampo(
+                confInput,
+                confVal && confVal !== passVal
+                    ? 'Las contraseñas no coinciden. Escribe exactamente la misma contraseña.'
+                    : 'La contraseña debe tener al menos 8 caracteres, incluyendo una letra mayúscula, una minúscula y un número.'
+            );
+        }
+
+        if (!confVal || confVal !== passVal) {
+            return establecerEstadoCampo(confInput, 'Las contraseñas no coinciden. Escribe exactamente la misma contraseña.');
+        }
+
+        return establecerEstadoCampo(confInput, null);
+    };
+
+    if (passInput) {
+        const alCambiarPass = (forzar = true) => {
+            if (forzar) passInput.dataset.tocado = '1';
+            evaluarPassword(forzar);
+            if (confInput && (confInput.value.length > 0 || confInput.dataset.tocado === '1')) {
+                evaluarConfirmacion(true);
+            }
+        };
+        passInput.addEventListener('input', () => alCambiarPass(true));
+        passInput.addEventListener('change', () => alCambiarPass(true));
+        passInput.addEventListener('blur', () => alCambiarPass(false));
+    }
+
+    if (confInput) {
+        const alCambiarConf = (forzar = true) => {
+            if (forzar) confInput.dataset.tocado = '1';
+            evaluarConfirmacion(forzar);
+        };
+        confInput.addEventListener('input', () => alCambiarConf(true));
+        confInput.addEventListener('change', () => alCambiarConf(true));
+        confInput.addEventListener('blur', () => alCambiarConf(false));
+    }
+
+    return {
+        validar: () => {
+            const errPass = evaluarPassword(true);
+            const errConf = evaluarConfirmacion(true);
+            return errPass || errConf;
+        }
+    };
+}
+
+function limpiarEstilosValidacion(form) {
+    if (!form) return;
+    form.classList.remove('was-validated');
+    form.querySelectorAll('input, textarea, select').forEach(el => {
+        el.classList.remove('is-valid', 'is-invalid');
+        if (typeof el.setCustomValidity === 'function') {
+            el.setCustomValidity('');
+        }
+        delete el.dataset.tocado;
+    });
+}
+
+function limpiarValidacionFormulario(form) {
+    if (!form) return;
+    form.reset();
+    limpiarEstilosValidacion(form);
+}
+
+function limpiarCamposContrasena(...ids) {
+    ids.forEach(id => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.value = '';
+        el.classList.remove('is-valid', 'is-invalid');
+        if (typeof el.setCustomValidity === 'function') {
+            el.setCustomValidity('');
+        }
+        delete el.dataset.tocado;
+    });
+}
+```
+Fíjate en los trucos inteligentes de `auth.js`:
+- `try/catch` en `obtenerTokenRecaptcha()` y `reiniciarRecaptcha()`: evita excepciones cuando reCAPTCHA todavía no termina de inicializar o su widget fue desmontado.
+- `input.dataset.tocado`: evita pintar bordes rojos/verdes al entrar/salir sin escribir nada (`blur`), pero evalúa al instante una vez que el usuario teclea (`input`/`change`).
+- `configurarParContrasena` líneas 582-590: NUNCA marca verde el campo `ConfirmPassword` si `Password` sigue vacío o inválido, incluso si ambos coinciden en estar vacíos o inválidos.
+- `verificarAccesoPorRol` líneas 292-320: Consulta siempre al servidor (`GET /api/Auth/me`) y NUNCA confía en `localStorage` ni `sessionStorage` para guardar roles (que cualquiera podría alterar en DevTools). Antes de redirigir por falta de rol, deja oculto `#contenidoPrincipal` / `#contenidoProtegido` con `d-none` en el HTML para evitar el parpadeo de datos privados ("FOUC de seguridad").
+
+
+================================================================================
+3. WRAPPER REUTILIZABLE DE DATATABLES: FRONTEND/JS/TABLA.JS
+================================================================================
+
+Archivo: Frontend/js/tabla.js (Líneas 1-161 COMPLETO)
+```javascript
+// Estilos comunes para las tablas con DataTables en el sistema
+function inyectarEstilosTabla() {
+    if (document.getElementById('estilosTablaNorthwind')) {
+        return;
+    }
+
+    const style = document.createElement('style');
+    style.id = 'estilosTablaNorthwind';
+    style.textContent = `
+        table.dataTable thead th {
+            background-color: #eaf1fb;
+            color: #1e3a5f;
+            border-bottom: 2px solid #cbdcf7;
+        }
+        table.dataTable thead tr.fila-filtros th {
+            background-color: #f8fbff;
+            padding: 0.35rem 0.5rem;
+            font-weight: normal;
+        }
+        .page-item.active .page-link {
+            background-color: #2563eb;
+            border-color: #2563eb;
+        }
+        .page-link {
+            color: #2563eb;
+        }
+        div.dt-container div.dt-search label i.bi-search {
+            color: #475569;
+        }
+    `;
+    document.head.appendChild(style);
+}
+
+// Agrega una fila de filtros por columna dentro del encabezado de la tabla
+function agregarFiltrosEncabezado(api, columnasConfig) {
+    const tableNode = api.table().node();
+    const thead = tableNode ? tableNode.querySelector('thead') : null;
+    if (!thead || thead.querySelector('tr.fila-filtros')) {
+        return;
+    }
+
+    const filaFiltros = document.createElement('tr');
+    filaFiltros.className = 'fila-filtros';
+
+    api.columns().every(function (idx) {
+        const columna = this;
+        if (!columna.visible()) {
+            return;
+        }
+
+        const colDef = (Array.isArray(columnasConfig) && columnasConfig[idx]) || {};
+        const th = document.createElement('th');
+
+        if (colDef.filtro === false || colDef.searchable === false) {
+            filaFiltros.appendChild(th);
+            return;
+        }
+
+        const etiqueta = `Filtrar ${colDef.title || 'columna'}`;
+
+        if (Array.isArray(colDef.filtroOpciones)) {
+            const select = document.createElement('select');
+            select.className = 'form-select form-select-sm';
+            select.setAttribute('aria-label', etiqueta);
+
+            const optTodos = document.createElement('option');
+            optTodos.value = '';
+            optTodos.textContent = 'Todos';
+            select.appendChild(optTodos);
+
+            colDef.filtroOpciones.forEach(op => {
+                const opt = document.createElement('option');
+                opt.value = typeof op === 'object' ? op.value : op;
+                opt.textContent = typeof op === 'object' ? op.label : op;
+                select.appendChild(opt);
+            });
+
+            select.addEventListener('change', () => {
+                const val = select.value;
+                columna.search(val, { exact: Boolean(val) }).draw();
+            });
+            select.addEventListener('click', e => e.stopPropagation());
+            th.appendChild(select);
+        } else {
+            const input = document.createElement('input');
+            input.type = 'search';
+            input.className = 'form-control form-control-sm';
+            input.placeholder = colDef.filtroPlaceholder || 'Filtrar...';
+            input.setAttribute('aria-label', etiqueta);
+
+            input.addEventListener('input', () => {
+                if (columna.search() !== input.value) {
+                    columna.search(input.value).draw();
+                }
+            });
+            input.addEventListener('click', e => e.stopPropagation());
+            input.addEventListener('keydown', e => e.stopPropagation());
+            th.appendChild(input);
+        }
+
+        filaFiltros.appendChild(th);
+    });
+
+    thead.appendChild(filaFiltros);
+}
+
+// Crea o actualiza una instancia reutilizable de DataTable con íconos y filtros en encabezado
+function actualizarOCrearDataTable(instanciaActual, selector, opciones) {
+    const datos = Array.isArray(opciones?.data) ? opciones.data : [];
+
+    if (instanciaActual) {
+        instanciaActual.clear();
+        instanciaActual.rows.add(datos);
+        instanciaActual.draw(false);
+        return instanciaActual;
+    }
+
+    inyectarEstilosTabla();
+
+    const entidad = opciones?.entidad || 'registros';
+    const config = {
+        data: datos,
+        columns: opciones.columns,
+        order: opciones?.order || [[0, 'asc']],
+        orderCellsTop: true,
+        pagingType: 'full_numbers',
+        language: {
+            search: '<i class="bi bi-search" title="Buscar" aria-label="Buscar"></i>',
+            searchPlaceholder: 'Buscar...',
+            lengthMenu: `Mostrar _MENU_ ${entidad}`,
+            info: `Mostrando _START_ a _END_ de _TOTAL_ ${entidad}`,
+            infoEmpty: `No hay ${entidad} disponibles`,
+            infoFiltered: '(filtrado de _MAX_ registros totales)',
+            zeroRecords: `No se encontraron ${entidad} coincidentes`,
+            emptyTable: opciones?.emptyTable || `No hay ${entidad} disponibles`,
+            paginate: {
+                first: '<i class="bi bi-chevron-double-left" aria-hidden="true"></i>',
+                previous: '<i class="bi bi-chevron-left" aria-hidden="true"></i>',
+                next: '<i class="bi bi-chevron-right" aria-hidden="true"></i>',
+                last: '<i class="bi bi-chevron-double-right" aria-hidden="true"></i>'
+            },
+            aria: {
+                paginate: {
+                    first: 'Primero',
+                    previous: 'Anterior',
+                    next: 'Siguiente',
+                    last: 'Último'
+                }
+            }
+        },
+        initComplete: function () {
+            agregarFiltrosEncabezado(this.api(), opciones.columns);
+        }
+    };
+
+    if (typeof opciones?.createdRow === 'function') {
+        config.createdRow = opciones.createdRow;
+    }
+
+    return new DataTable(selector, config);
+}
+```
+DÓNDE SE USA `tabla.js`:
+En las 4 pantallas tabulares (`index.html`/`productos.js`, `clientes.html`/`clientes.js`, `ventas.html`/`ventas.js`, `usuarios.html`/`usuarios.js`). Todas cargan DataTables **3.1.4** desde CDN:
+- CSS: `https://cdn.datatables.net/3.1.4/css/dataTables.bootstrap5.min.css`
+- JS: `https://cdn.datatables.net/3.1.4/js/dataTables.min.js` + `https://cdn.datatables.net/3.1.4/js/dataTables.bootstrap5.min.js`
+  (DataTables 2+/3.x NO requiere jQuery: se instancia directo con `new DataTable(selector, config)`).
+
+DETALLES IMPORTANTES DE DATATABLES EN `tabla.js`:
+1. `orderCellsTop: true` (L125): Le indica a DataTables que los controles de ordenamiento (flechas asc/desc) pertenecen únicamente a la PRIMERA fila `<tr>` del `<thead>`, evitando que la fila `.fila-filtros` se vuelva clickeable para ordenar.
+2. `e.stopPropagation()` en `click` y `keydown` (L82, 96, 97): Detiene la propagación de eventos hacia el `<th>` / `<thead>`.
+3. Bug resuelto con `{ exact: Boolean(val) }` (L80): Cuando un `<select>` de filtro de estado busca `"Activo"`, sin `{ exact: true }` DataTables haría coincidir `"Activo"` con `"Inactivo"` (porque `"inactivo"` contiene la subcadena `"activo"`!). Con `{ exact: true }` en DataTables 2/3, `"Activo"` solo coincide exactamente con `"Activo"` (y cuando se elige `"Todos"`, `val === ''`, `Boolean(val)` es `false` y muestra todos).
+4. `instanciaActual.clear(); instanciaActual.rows.add(datos); instanciaActual.draw(false);` (L111-115): Cuando se crea/edita/desactiva un registro y se recarga la tabla, NO se destruye el DataTable (lo que borraría los filtros escritos y perdería la página actual); se reemplazan las filas y `draw(false)` conserva la paginación y filtros vigentes.
+5. En `columns`, la propiedad `render: (valor, type, row) => ...` recibe `type`:
+   - `type === 'display'`: lo que se dibuja en el HTML de la celda (aquí aplicamos `escapeHtml(valor)` o badges HTML seguros).
+   - `type === 'filter'`: texto plano usado por el buscador global y los filtros por columna (por ej. `"Activo"`, `"Descontinuado"`, `"$18.00"`).
+   - `type === 'sort' || 'type'`: valor numérico o ISO puro (`Number(valor)` o ISO date) para que ordenamiento numérico/cronológico sea correcto (`2` antes de `10`, fecha `2026` en orden real y no alfabético `"04/12/2026"`).
+
+
+================================================================================
+4. REFERENCIA COMPLETA DE BOOTSTRAP 5.3.8 Y BOOTSTRAP ICONS 1.11.3
+================================================================================
+
+Librerías cargadas en TODAS las páginas HTML (CDN con Subresource Integrity `integrity`):
+- CSS: `https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css`
+- Iconos: `https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css`
+- Bundle JS (incluye Popper.js para tooltips/dropdowns/modals/collapse):
+  `https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/js/bootstrap.bundle.min.js`
+
+Desglose de clases y atributos usados en el proyecto:
+1. Sistema de Grid Responsivo (12 columnas):
+   - `.container`: Contenedor centrado con ancho máximo responsivo.
+   - `.row`, `.g-2` / `.g-3`: Fila flex y espacio (gutter) horizontal/vertical entre columnas.
+   - `.col`, `.col-auto`, `.col-12`, `.col-md-3/4/5/6/7/8`: En móviles apila 100%, desde breakpoint `md` (>=768px) reparte en fracciones de 12 (ej. `col-md-8` + `col-md-4` = 12).
+   - `.row .row-cols-1 .row-cols-md-2 .row-cols-lg-3 .g-3` (`catalogo.html` L187): Grid automático de tarjetas: 1 por fila en móvil, 2 en tablet (`md`), 3 en escritorio (`lg`).
+2. Navbar Responsiva:
+   - `.navbar .navbar-expand-lg .navbar-dark`: Barra que se colapsa en botón hamburguesa bajo `lg`.
+   - `data-bs-toggle="collapse" data-bs-target="#navbarContenido"`: Atributos declarativos que conectan el botón hamburguesa con `.collapse.navbar-collapse`.
+   - `.me-auto`: Empuja los bloques siguientes (badge de usuario y botón Cerrar sesión) hacia la derecha usando `margin-inline-end: auto`.
+3. Modales (`bootstrap.Modal`):
+   - Estructura: `.modal.fade` -> `.modal-dialog (.modal-lg / .modal-xl / .modal-dialog-centered)` -> `.modal-content` -> `.modal-header` / `.modal-body` / `.modal-footer`.
+   - Atributos: `tabindex="-1"`, `aria-hidden="true"`, `data-bs-dismiss="modal"` en botones cerrar/cancelar, `data-bs-backdrop="static" data-bs-keyboard="false"` en `index.html` y `usuarios.html` para que un clic fuera del modal o tecla Esc no pierda un formulario largo por accidente.
+   - Control mixto: En `catalogo.html`, `clientes.html`, `ventas.html` el botón Abrir usa `data-bs-toggle="modal" data-bs-target="#modal..."`, mientras JS crea `new bootstrap.Modal(el)` para cerrarlo programáticamente con `.hide()` tras guardar o abrirlo con `.show()` al editar.
+   - `<button type="submit" form="frmProducto">` fuera del `<form>` (`index.html` L271, `usuarios.html` L317): el atributo HTML5 `form="..."` vincula un botón en `.modal-footer` con un `<form>` dentro de `.modal-body`.
+4. Validación visual Bootstrap en formularios:
+   - `.needs-validation` + atributo `novalidate` en `<form>`: desactiva las burbujas nativas feas del navegador para usar estilos Bootstrap.
+   - Clases `.is-valid` (borde/icono verde) e `.is-invalid` (borde/icono rojo) añadidas dinámicamente por `establecerEstadoCampo` en `auth.js`, mostrando el `<div class="invalid-feedback">` hermano.
+   - `.was-validated` en `<form>` (usado en `productos.js` tras `formProducto.checkValidity()`).
+5. Tablas, Badges, Spinners, Botones y Alertas:
+   - `.table-responsive` envuelve `<table class="table table-striped table-hover align-middle">`: permite scroll horizontal en pantallas chicas sin romper la página.
+   - `.alert .alert-{tipo} .alert-dismissible .fade .show` + `bootstrap.Alert.getOrCreateInstance(alerta).close()`: alerta con botón `btn-close` y cierre suave automático.
+   - `.spinner-border .spinner-border-sm`: spinner animado dentro de botones durante peticiones `fetch`.
+   - `.d-none`: `display: none !important` (usado para ocultar vistas protegidas hasta que `GET /api/Auth/me` confirme permisos, y para alternar iconos/spinners).
+   - `.badge .rounded-pill`: pastillas de estado y rol.
+
+
+================================================================================
+5. COMUNICACIÓN HTTP EN FRONTEND: FETCH VS XMLHTTPREQUEST
+================================================================================
+
+El proyecto utiliza AMBAS APIs estándar del navegador según la vista:
+
+5.1 Uso de `fetch()` (Async/Await y Promises):
+Presente en `auth.js`, `login.js`, `registro.js`, `perfil.js`, `productos.js` (GET/POST/PUT),
+`clientes.js`, `ventas.js`, `usuarios.js`, `catalogo.js` (detalle, shippers, clientes, checkout).
+
+Anatomía de una llamada típica en nuestro proyecto:
+```javascript
+const respuesta = await fetch(`${API_BASE_URL}/api/Products/${id}`, {
+    method: 'PUT', // GET, POST, PUT, PATCH, DELETE
+    headers: {
+        'Content-Type': 'application/json' // Solo cuando se envía body JSON
+    },
+    credentials: 'include', // CRÍTICO: sin esto no viaja la cookie NWindAPI.auth entre puertos/subdominios
+    body: JSON.stringify(payload)
+});
+```
+Puntos clave de `fetch`:
+- `fetch` NO rechaza su Promise ante códigos HTTP `400`, `401`, `403`, `404`, `409`, `423`, `500`:
+  solo rechaza el `catch` si hay fallo de red/DNS/CORS. Por eso SIEMPRE comprobamos `if (!respuesta.ok)` o códigos específicos (`respuesta.status === 401`, `403`, `423`) y leemos el JSON `{ mensaje }` con `leerMensajeError(respuesta, fallback)`.
+- `credentials: 'include'`: Obliga al navegador a enviar la cookie `NWindAPI.auth` aunque el origen del Frontend (`https://tiendanorthwind.lol`) difiera del Backend (`https://api.tiendanorthwind.lol`), y exige que el servidor responda `Access-Control-Allow-Credentials: true` + `SameSite=None; Secure`.
+
+5.2 Uso de `XMLHttpRequest` (AJAX clásico basado en eventos):
+Se usó intencionalmente en dos lugares clave para demostrar su dominio junto con `fetch`:
+1. Paginación infinita del catálogo (`Frontend/js/catalogo.js`, líneas 153-191):
+```javascript
+function solicitarProductosAjax(pagina, filtro, onExito, onError, onFin) {
+    const apiBase = getApiBaseUrl();
+    const params = new URLSearchParams({ p: pagina });
+    if (filtro) {
+        params.append('filtro', filtro);
+    }
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('GET', `${apiBase}/api/Products/paginados?${params.toString()}`);
+    xhr.withCredentials = true;
+
+    xhr.onload = function () {
+        if (xhr.status === 401 || xhr.status === 403) {
+            window.location.href = 'login.html';
+            return;
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+            try {
+                const data = JSON.parse(xhr.responseText);
+                onExito(data);
+            } catch {
+                onError('No se pudo leer la respuesta del servidor.');
+            }
+        } else {
+            onError('No se pudieron cargar los productos.');
+        }
+    };
+    xhr.onerror = function () { onError('Error de conexión con el servidor.'); };
+    xhr.onloadend = function () { onFin(); };
+    xhr.send();
+}
+```
+2. Cambio de estado lógico en productos (`Frontend/js/productos.js`, líneas 571-610):
+   Ejecuta `xhr.open('DELETE', ...)` o `xhr.open('PATCH', .../reactivar)` con `xhr.withCredentials = true`.
+Observa la equivalencia exacta:
+- En `fetch` se pone `credentials: 'include'` -> En `XMLHttpRequest` se pone `xhr.withCredentials = true`.
+- `xhr.onload` se dispara al completarse la respuesta HTTP; `xhr.onerror` solo en fallos de red; `xhr.onloadend` equivale a un bloque `finally` (se ejecuta siempre al terminar, ideal para apagar el spinner).
+
+
+================================================================================
+6. PREGUNTAS "A LA YUGULAR" DE ESTA SECCIÓN (Y CÓMO RESPONDERLAS)
+================================================================================
+
+P1: "¿Por qué la cookie no llegaba al backend cuando quitaban `credentials: 'include'`?"
+R: "Porque `tiendanorthwind.lol` y `api.tiendanorthwind.lol` son orígenes distintos (en local, `localhost:5500` y `localhost:7192`). Por seguridad de navegadores, `fetch` por defecto usa `credentials: 'same-origin'` y `XMLHttpRequest` tiene `withCredentials = false`, por lo que omiten cookies en peticiones cross-origin. Necesitamos las 3 piezas a la vez: `credentials: 'include'` (o `withCredentials = true`) en JS, `.AllowCredentials()` en `Program.cs` (`AddCors`) y `SameSite=None; Secure` en la cookie `NWindAPI.auth`."
+
+P2: "¿Qué problema resuelve `{ exact: Boolean(val) }` en la línea 80 de `tabla.js`?"
+R: "Cuando el usuario elige `'Activo'` en el filtro `<select>` de la columna Estado, una búsqueda normal por subcadena en DataTables emparejaría tanto `'Activo'` como `'Inactivo'` (o `'Dado de baja'` si buscara `'baja'`). Pasando `{ exact: true }` cuando `val` no está vacío, DataTables 3.1.4 exige coincidencia exacta con la celda."
+
+P3: "¿Cómo saben en `auth.js` si un campo nunca fue tocado por el usuario para no ponerle borde rojo apenas cargue el formulario?"
+R: "En `inicializarValidacionEnTiempoReal` (`auth.js` L512-527), los eventos `input` y `change` asignan `input.dataset.tocado = '1'`. El evento `blur` (al salir del campo) revisa `if (!input.value.trim() && input.dataset.tocado !== '1') return;`, así un campo vacío que el usuario ni tocó no se marca rojo hasta que intente enviar el formulario (`validarCamposTexto`)."
+
+P4: "¿Qué diferencia hay entre `productos.js` y `registro.js`/`usuarios.js` al validar formularios?"
+R: "`registro.js`, `login.js`, `perfil.js` y `usuarios.js` usan el motor declarativo centralizado de `auth.js` (`REGLAS_*` + `inicializarValidacionEnTiempoReal` + `establecerEstadoCampo`), mientras `productos.js` combina validación HTML5 nativa de Bootstrap (`formProducto.checkValidity()` + clase `was-validated`) con la función JavaScript `validarDatosProducto()` y `textoTieneContenidoPeligroso()`. Luego el backend igual revalida todo en `ProductoGuardarDto` y `ValidacionCatalogoHelper`."

@@ -5,9 +5,7 @@ using Microsoft.Extensions.Configuration;
 
 namespace APINwind.Services
 {
-    /// <summary>
-    /// Lista blanca centralizada de orígenes permitidos del frontend para CORS y redirecciones seguras.
-    /// </summary>
+    // Orígenes del frontend permitidos para CORS y redirecciones
     public sealed class FrontendOriginOptions
     {
         private static readonly string[] OrigenesLocalesPorDefecto =
@@ -41,9 +39,7 @@ namespace APINwind.Services
             DefaultLoginUrl = ValidarReturnUrl(defaultLogin) ?? "http://localhost:5500/login.html";
         }
 
-        /// <summary>
-        /// Verifica que una URL pertenezca únicamente a un origen permitido del frontend (anti-Open Redirect).
-        /// </summary>
+        // Solo acepta URLs que pertenezcan a los orígenes permitidos
         public string? ValidarReturnUrl(string? returnUrl)
         {
             if (string.IsNullOrWhiteSpace(returnUrl))

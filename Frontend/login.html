@@ -95,21 +95,21 @@
         <form id="frmLogin" class="needs-validation" novalidate>
             <div class="mb-3">
                 <label for="Email" class="form-label">Correo electrónico *</label>
-                <input type="email" class="form-control" id="Email" name="Email" required minlength="6" maxlength="100"
+                <input type="email" class="form-control" id="Email" name="Email" required maxlength="100"
                     autocomplete="email" placeholder="correo@ejemplo.com">
-                <div class="invalid-feedback">Ingresa un correo electrónico válido, por ejemplo: nombre@correo.com (entre 6 y 100 caracteres, sin espacios ni acentos).</div>
+                <div class="invalid-feedback">Ingresa un correo electrónico válido.</div>
             </div>
 
             <div class="mb-3">
                 <label for="Password" class="form-label">Contraseña *</label>
                 <div class="input-group">
-                    <input type="password" class="form-control" id="Password" name="Password" required minlength="8"
+                    <input type="password" class="form-control" id="Password" name="Password" required
                         maxlength="100" autocomplete="current-password" placeholder="Tu contraseña">
                     <button type="button" class="btn btn-outline-secondary" id="btnTogglePassword"
                         title="Mostrar u ocultar contraseña">
                         <i class="bi bi-eye"></i>
                     </button>
-                    <div class="invalid-feedback">La contraseña debe tener al menos 8 caracteres, incluyendo una letra mayúscula, una minúscula y un número.</div>
+                    <div class="invalid-feedback">Ingresa tu contraseña.</div>
                 </div>
             </div>
 

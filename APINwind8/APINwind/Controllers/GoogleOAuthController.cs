@@ -3,6 +3,7 @@ using APINwind.Models;
 using APINwind.Services;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.WebUtilities;
 
 namespace APINwind.Controllers
 {
@@ -12,21 +13,38 @@ namespace APINwind.Controllers
     {
         private readonly FrontendOriginOptions _frontendOrigins;
         private readonly UsuarioCuentaService _cuentaService;
+        private readonly ICaptchaService _captchaService;
 
         public GoogleOAuthController(
             FrontendOriginOptions frontendOrigins,
-            UsuarioCuentaService cuentaService)
+            UsuarioCuentaService cuentaService,
+            ICaptchaService captchaService)
         {
             _frontendOrigins = frontendOrigins;
             _cuentaService = cuentaService;
+            _captchaService = captchaService;
         }
 
-        // Inicia el flujo de login con Google validando returnUrl contra orígenes permitidos
+        // Valida el captcha y la URL de retorno antes de redirigir a Google
         [HttpGet("google")]
-        public IActionResult GoogleLogin([FromQuery] string? returnUrl)
+        public async Task<IActionResult> GoogleLogin([FromQuery] string? returnUrl, [FromQuery] string? captchaToken)
         {
             var destinoSeguro = _frontendOrigins.ValidarReturnUrl(returnUrl)
                 ?? _frontendOrigins.DefaultLoginUrl;
+
+            var captchaValido = await _captchaService.ValidarTokenAsync(
+                captchaToken,
+                HttpContext.Connection.RemoteIpAddress?.ToString(),
+                HttpContext.RequestAborted);
+
+            if (!captchaValido)
+            {
+                var urlError = QueryHelpers.AddQueryString(
+                    destinoSeguro,
+                    "error",
+                    "Completa la verificación \"No soy un robot\" antes de continuar con Google.");
+                return Redirect(urlError);
+            }
 
             var properties = new AuthenticationProperties
             {
@@ -36,7 +54,7 @@ namespace APINwind.Controllers
             return Challenge(properties, "Google");
         }
 
-        // Verifica si la sesión sigue activa y devuelve los datos seguros del usuario
+        // Devuelve los datos del usuario si la sesión sigue activa
         [HttpGet("response")]
         public async Task<IActionResult> GoogleResponse()
         {
@@ -46,10 +64,9 @@ namespace APINwind.Controllers
                 return errorResult;
             }
 
-            return Ok(UsuarioCuentaService.MapearUsuarioActual(usuario!));
+            return Ok(await _cuentaService.ConstruirUsuarioActualAsync(usuario!));
         }
 
-        // Devuelve el nombre del usuario autenticado
         [HttpGet("usuario")]
         [HttpGet("nombre")]
         public async Task<IActionResult> ObtenerNombreUsuario()
@@ -66,7 +83,7 @@ namespace APINwind.Controllers
             });
         }
 
-        // Cierra la sesión actual, elimina la cookie y valida returnUrl contra orígenes permitidos
+        // Cierra la sesión y redirige solo a una URL permitida
         [HttpGet("logout")]
         public async Task<IActionResult> Logout([FromQuery] string? returnUrl)
         {
@@ -85,7 +102,7 @@ namespace APINwind.Controllers
             {
                 return (null, Unauthorized(new
                 {
-                    mensaje = "Aun no se inicia sesión con Google"
+                    mensaje = "No hay una sesión activa."
                 }));
             }
 

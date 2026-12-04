@@ -4,7 +4,7 @@ namespace APINwind.DTOs.Catalogo
 {
     public static class ValidacionCatalogoHelper
     {
-        // Limpia espacios y bloquea etiquetas HTML o emojis antes de guardar en Northwind
+        // Limpia espacios y valida longitud, HTML y emojis
         public static bool TryLimpiarTexto(
             string? entrada,
             string nombreCampo,
@@ -66,7 +66,7 @@ namespace APINwind.DTOs.Catalogo
             return true;
         }
 
-        // Limpia el texto de búsqueda para evitar caracteres raros en el filtro
+        // Limpia y recorta el texto del buscador
         public static string? LimpiarFiltro(string? filtro)
         {
             string limpio = SanitizerHelper.LimpiarTexto(filtro)

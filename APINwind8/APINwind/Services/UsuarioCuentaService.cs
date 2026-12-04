@@ -12,9 +12,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace APINwind.Services
 {
-    /// <summary>
-    /// Operaciones compartidas de cuentas de usuario, validación de estado activo, claims y CustomerId.
-    /// </summary>
+    // Operaciones compartidas de cuentas, claims y verificación de clientes
     public class UsuarioCuentaService
     {
         public const string RolCliente = "Cliente";
@@ -95,9 +93,7 @@ namespace APINwind.Services
             return null;
         }
 
-        /// <summary>
-        /// Busca o crea un usuario autenticado con Google, asegurando ficha en Customers para rol Cliente.
-        /// </summary>
+        // Busca al usuario por correo o lo registra como Cliente si entra por primera vez
         public async Task<(Usuario? Usuario, string? Error)> ObtenerORegistrarUsuarioGoogleAsync(string emailRaw, string? nombreRaw)
         {
             var email = SanitizerHelper.LimpiarTexto(emailRaw).ToLowerInvariant();
@@ -123,7 +119,7 @@ namespace APINwind.Services
                     return (null, errorEstado);
                 }
 
-                // Si una cuenta previa de Google con rol Cliente aún no tenía CustomerId, se crea y vincula
+                // Si la cuenta de cliente aún no tiene ficha en Customers, se crea y vincula
                 if (string.Equals(usuario.Rol, RolCliente, StringComparison.Ordinal) &&
                     string.IsNullOrWhiteSpace(usuario.CustomerId))
                 {
@@ -163,17 +159,12 @@ namespace APINwind.Services
         private async Task<string> CrearFichaClienteAsync(string nombre)
         {
             var customerId = await GenerarCustomerIdUnicoAsync();
-            var companyName = nombre.Length > 40 ? nombre.Substring(0, 40) : nombre;
-            if (companyName.Length < 2)
-            {
-                companyName = "Cliente Google";
-            }
             var contactName = nombre.Length > 30 ? nombre.Substring(0, 30) : nombre;
 
             _context.Customers.Add(new Customer
             {
                 CustomerId = customerId,
-                CompanyName = companyName,
+                CompanyName = string.Empty,
                 ContactName = contactName,
                 Activo = true,
                 FechaBaja = null
@@ -207,7 +198,37 @@ namespace APINwind.Services
             return new ClaimsPrincipal(identity);
         }
 
-        public static UsuarioActualDto MapearUsuarioActual(Usuario usuario)
+        // Comprueba si el cliente ya completó empresa y teléfono en BD
+        public async Task<bool> EvaluarPerfilCompletoAsync(Usuario usuario)
+        {
+            if (!string.Equals(usuario.Rol, RolCliente, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (string.IsNullOrWhiteSpace(usuario.CustomerId))
+            {
+                return false;
+            }
+
+            var cliente = await _context.Customers
+                .AsNoTracking()
+                .Where(c => c.CustomerId == usuario.CustomerId)
+                .Select(c => new { c.CompanyName, c.Phone })
+                .FirstOrDefaultAsync();
+
+            return cliente != null
+                && !string.IsNullOrWhiteSpace(cliente.CompanyName)
+                && !string.IsNullOrWhiteSpace(cliente.Phone);
+        }
+
+        public async Task<UsuarioActualDto> ConstruirUsuarioActualAsync(Usuario usuario)
+        {
+            var perfilCompleto = await EvaluarPerfilCompletoAsync(usuario);
+            return MapearUsuarioActual(usuario, perfilCompleto);
+        }
+
+        public static UsuarioActualDto MapearUsuarioActual(Usuario usuario, bool perfilCompleto = true)
         {
             return new UsuarioActualDto
             {
@@ -215,7 +236,8 @@ namespace APINwind.Services
                 Nombre = usuario.Nombre,
                 Email = usuario.Email,
                 Rol = usuario.Rol,
-                CustomerId = usuario.CustomerId
+                CustomerId = usuario.CustomerId,
+                PerfilCompleto = perfilCompleto
             };
         }
     }

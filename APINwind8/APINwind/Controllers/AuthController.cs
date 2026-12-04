@@ -38,9 +38,7 @@ namespace APINwind.Controllers
             _cuentaService = cuentaService;
         }
 
-        /// <summary>
-        /// Registro autónomo de clientes (siempre asigna rol Cliente y crea ficha en Customers).
-        /// </summary>
+        // Registra un cliente nuevo con rol Cliente y crea su ficha en Customers
         [HttpPost("register")]
         public async Task<IActionResult> Register([FromBody] RegisterClienteDto dto)
         {
@@ -128,13 +126,11 @@ namespace APINwind.Controllers
             catch (DbUpdateException)
             {
                 await transaction.RollbackAsync();
-                return Conflict(new { mensaje = "No se pudo completar el registro. Verifica que el correo no esté duplicado." });
+                throw;
             }
         }
 
-        /// <summary>
-        /// Inicio de sesión local con validación de Captcha, baja lógica y bloqueo por 3 intentos.
-        /// </summary>
+        // Inicia sesión validando captcha, estado activo y límite de intentos
         [HttpPost("login")]
         public async Task<IActionResult> Login([FromBody] LoginDto dto)
         {
@@ -196,9 +192,18 @@ namespace APINwind.Controllers
                     });
                 }
 
-                // Si ya venció el bloqueo previo, se reinicia el contador para este nuevo intento
+                // Si el bloqueo ya venció, reinicia el contador de intentos
                 usuario.IntentosFallidos = 0;
                 usuario.BloqueadoHasta = null;
+                usuario.UltimoIntentoFallido = null;
+            }
+            else if (usuario.IntentosFallidos > 0 &&
+                     usuario.UltimoIntentoFallido.HasValue &&
+                     (ahora - usuario.UltimoIntentoFallido.Value).TotalMinutes >= MinutosBloqueo)
+            {
+                // Si pasaron más de 15 minutos desde el último fallo, reinicia intentos sueltos
+                usuario.IntentosFallidos = 0;
+                usuario.UltimoIntentoFallido = null;
             }
 
             var verificacion = string.IsNullOrEmpty(usuario.PasswordHash)
@@ -209,6 +214,7 @@ namespace APINwind.Controllers
             {
                 await HttpContext.SignOutAsync("cookie");
                 usuario.IntentosFallidos += 1;
+                usuario.UltimoIntentoFallido = ahora;
 
                 if (usuario.IntentosFallidos >= MaxIntentosFallidos)
                 {
@@ -225,9 +231,7 @@ namespace APINwind.Controllers
 
                 await _context.SaveChangesAsync();
                 var restantes = MaxIntentosFallidos - usuario.IntentosFallidos;
-                var mensajeError = string.IsNullOrEmpty(usuario.PasswordHash)
-                    ? $"Esta cuenta no tiene contraseña local configurada; intenta con Google. Te quedan {restantes} intento(s)."
-                    : $"Correo o contraseña incorrectos. Te quedan {restantes} intento(s).";
+                var mensajeError = $"Correo o contraseña incorrectos. Te quedan {restantes} intento(s).";
 
                 return Unauthorized(new
                 {
@@ -244,6 +248,7 @@ namespace APINwind.Controllers
 
             usuario.IntentosFallidos = 0;
             usuario.BloqueadoHasta = null;
+            usuario.UltimoIntentoFallido = null;
             await _context.SaveChangesAsync();
 
             var principal = UsuarioCuentaService.ConstruirPrincipal(usuario);
@@ -256,7 +261,7 @@ namespace APINwind.Controllers
             return Ok(new AuthRespuestaDto
             {
                 Mensaje = "Inicio de sesión exitoso.",
-                Usuario = UsuarioCuentaService.MapearUsuarioActual(usuario)
+                Usuario = await _cuentaService.ConstruirUsuarioActualAsync(usuario)
             });
         }
 
@@ -266,9 +271,7 @@ namespace APINwind.Controllers
             Response.Headers.Pragma = "no-cache";
         }
 
-        /// <summary>
-        /// Devuelve los datos seguros del usuario autenticado verificando que siga activo en BD.
-        /// </summary>
+        // Devuelve la sesión actual verificando que la cuenta siga activa
         [Authorize(Policy = "loggedIn")]
         [HttpGet("me")]
         public async Task<IActionResult> Me()
@@ -287,12 +290,9 @@ namespace APINwind.Controllers
                 return StatusCode(StatusCodes.Status403Forbidden, new { mensaje = errorEstado });
             }
 
-            return Ok(UsuarioCuentaService.MapearUsuarioActual(usuario));
+            return Ok(await _cuentaService.ConstruirUsuarioActualAsync(usuario));
         }
 
-        /// <summary>
-        /// Cierra la sesión actual eliminando la cookie de autenticación.
-        /// </summary>
         [HttpPost("logout")]
         public async Task<IActionResult> Logout()
         {

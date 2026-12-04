@@ -2,9 +2,6 @@ using System;
 
 namespace APINwind.DTOs.Users
 {
-    /// <summary>
-    /// Resumen seguro de un empleado vinculado (sin Photo ni datos binarios).
-    /// </summary>
     public class EmpleadoResumenDto
     {
         public int EmployeeId { get; set; }
@@ -16,9 +13,6 @@ namespace APINwind.DTOs.Users
         public string? Country { get; set; }
     }
 
-    /// <summary>
-    /// DTO seguro para listar cuentas de usuario sin exponer PasswordHash ni Photo.
-    /// </summary>
     public class UsuarioListadoDto
     {
         public int Id { get; set; }

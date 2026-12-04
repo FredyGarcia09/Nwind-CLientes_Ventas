@@ -4,9 +4,6 @@ using APINwind.Utils;
 
 namespace APINwind.DTOs.Users
 {
-    /// <summary>
-    /// Datos para dar de alta un Empleado en Employees y Usuarios con las longitudes reales de BD.
-    /// </summary>
     public class CrearEmpleadoDto
     {
         [Required(ErrorMessage = "El nombre es obligatorio.")]

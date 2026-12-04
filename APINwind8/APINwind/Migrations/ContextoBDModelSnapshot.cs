@@ -549,6 +549,9 @@ namespace APINwind.Migrations
                         .HasColumnType("varchar(20)")
                         .HasDefaultValue("Cliente");
 
+                    b.Property<DateTime?>("UltimoIntentoFallido")
+                        .HasColumnType("datetime(6)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("CustomerId");

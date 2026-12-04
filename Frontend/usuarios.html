@@ -8,6 +8,7 @@
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet"
         integrity="sha384-sRIl4kxILFvY47J16cr9ZwB07vP4J8+LH7qKQnuqkuIAvNWLzeN8tE5YBujZqJLB" crossorigin="anonymous">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+    <link href="https://cdn.datatables.net/3.1.4/css/dataTables.bootstrap5.min.css" rel="stylesheet">
     <style>
         body {
             background-color: #f2f6fc;
@@ -133,6 +134,11 @@
                             <i class="bi bi-shield-lock me-1"></i>Usuarios
                         </a>
                     </li>
+                    <li class="nav-item d-none" data-roles="Cliente">
+                        <a class="nav-link" href="perfil.html">
+                            <i class="bi bi-person-vcard me-1"></i>Mi perfil
+                        </a>
+                    </li>
                 </ul>
 
                 <div class="d-flex align-items-center">
@@ -165,49 +171,17 @@
                 </div>
             </div>
 
-            <div class="row g-2 mb-3">
-                <div class="col-md-8">
-                    <input type="text" id="txtBuscarUsuario" class="form-control"
-                        placeholder="Buscar por nombre, correo o puesto...">
-                </div>
-                <div class="col-md-4">
-                    <select id="filtroRol" class="form-select">
-                        <option value="">Todos los roles</option>
-                        <option value="Administrador">Administrador</option>
-                        <option value="Empleado">Empleado</option>
-                        <option value="Cliente">Cliente</option>
-                    </select>
-                </div>
-            </div>
-
             <div class="card card-tabla shadow-sm">
                 <div class="card-body p-3">
                     <div class="table-responsive">
-                        <table class="table table-striped table-hover align-middle mb-0" id="tablaUsuarios">
-                            <thead>
-                                <tr>
-                                    <th>ID</th>
-                                    <th>Nombre</th>
-                                    <th>Correo</th>
-                                    <th>Rol</th>
-                                    <th>Vínculo / Puesto</th>
-                                    <th>Estado</th>
-                                    <th class="text-end">Acciones</th>
-                                </tr>
-                            </thead>
-                            <tbody id="tbodyUsuarios">
-                                <tr>
-                                    <td colspan="7" class="text-center text-secondary py-4">Cargando usuarios...</td>
-                                </tr>
-                            </tbody>
-                        </table>
+                        <table class="table table-striped table-hover align-middle" id="tablaUsuarios" style="width:100%"></table>
                     </div>
                 </div>
             </div>
         </div>
     </div>
 
-    <!-- Modal Alta de Empleado -->
+    <!-- Modal Alta de Empleado o Administrador -->
     <div class="modal fade" id="modalEmpleado" data-bs-backdrop="static" data-bs-keyboard="false" tabindex="-1"
         aria-labelledby="modalEmpleadoTitulo" aria-hidden="true">
         <div class="modal-dialog modal-xl modal-dialog-centered">
@@ -219,15 +193,23 @@
                 <div class="modal-body">
                     <div id="alertasModalEmpleado"></div>
                     <form id="frmEmpleado" class="needs-validation" novalidate>
+                        <div class="mb-3">
+                            <label for="EmpRol" class="form-label">Rol de la cuenta *</label>
+                            <select class="form-select" id="EmpRol" required>
+                                <option value="Empleado">Empleado</option>
+                                <option value="Administrador">Administrador</option>
+                            </select>
+                        </div>
+
                         <div class="row">
                             <div class="col-md-6 mb-3">
-                                <label for="EmpFirstName" class="form-label">Nombre (FirstName) *</label>
+                                <label for="EmpFirstName" class="form-label">Nombre *</label>
                                 <input type="text" class="form-control" id="EmpFirstName" required minlength="2"
                                     maxlength="10" placeholder="Máx. 10 caracteres">
                                 <div class="invalid-feedback">Ingresa un nombre válido que empiece con una letra (máx. 10 caracteres, sin emojis).</div>
                             </div>
                             <div class="col-md-6 mb-3">
-                                <label for="EmpLastName" class="form-label">Apellido (LastName) *</label>
+                                <label for="EmpLastName" class="form-label">Apellido *</label>
                                 <input type="text" class="form-control" id="EmpLastName" required minlength="2"
                                     maxlength="20" placeholder="Máx. 20 caracteres">
                                 <div class="invalid-feedback">Ingresa un apellido válido que empiece con una letra (máx. 20 caracteres, sin emojis).</div>
@@ -258,7 +240,7 @@
 
                         <div class="row">
                             <div class="col-md-6 mb-3">
-                                <label for="EmpTitle" class="form-label">Puesto (Title)</label>
+                                <label for="EmpTitle" class="form-label">Puesto</label>
                                 <input type="text" class="form-control" id="EmpTitle" maxlength="30"
                                     placeholder="Máx. 30 caracteres">
                                 <div class="invalid-feedback">Ingresa un texto válido que empiece con una letra (por ejemplo: Gerente de Ventas o Lic.).</div>
@@ -341,55 +323,6 @@
         </div>
     </div>
 
-    <!-- Modal Alta de Administrador -->
-    <div class="modal fade" id="modalAdmin" data-bs-backdrop="static" data-bs-keyboard="false" tabindex="-1"
-        aria-labelledby="modalAdminTitulo" aria-hidden="true">
-        <div class="modal-dialog modal-dialog-centered">
-            <div class="modal-content">
-                <div class="modal-header modal-header-azul">
-                    <h5 class="modal-title" id="modalAdminTitulo">Registrar Nuevo Administrador</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
-                </div>
-                <div class="modal-body">
-                    <div id="alertasModalAdmin"></div>
-                    <form id="frmAdmin" class="needs-validation" novalidate>
-                        <div class="mb-3">
-                            <label for="AdmNombre" class="form-label">Nombre completo *</label>
-                            <input type="text" class="form-control" id="AdmNombre" required minlength="3"
-                                maxlength="150">
-                            <div class="invalid-feedback">Ingresa un nombre válido que empiece con una letra (no puede iniciar con números ni tener emojis).</div>
-                        </div>
-                        <div class="mb-3">
-                            <label for="AdmEmail" class="form-label">Correo electrónico *</label>
-                            <input type="email" class="form-control" id="AdmEmail" required minlength="6"
-                                maxlength="100">
-                            <div class="invalid-feedback">Ingresa un correo electrónico válido, por ejemplo: nombre@correo.com (entre 6 y 100 caracteres, sin espacios ni acentos).</div>
-                        </div>
-                        <div class="mb-3">
-                            <label for="AdmPassword" class="form-label">Contraseña *</label>
-                            <input type="password" class="form-control" id="AdmPassword" required minlength="8"
-                                maxlength="100" autocomplete="new-password">
-                            <div class="form-text">Mínimo 8 caracteres, con mayúscula, minúscula y número.</div>
-                            <div class="invalid-feedback">La contraseña debe tener al menos 8 caracteres, incluyendo una letra mayúscula, una minúscula y un número.</div>
-                        </div>
-                        <div class="mb-2">
-                            <label for="AdmConfirmPassword" class="form-label">Confirmar contraseña *</label>
-                            <input type="password" class="form-control" id="AdmConfirmPassword" required minlength="8"
-                                maxlength="100" autocomplete="new-password">
-                            <div class="invalid-feedback">Las contraseñas no coinciden. Escribe exactamente la misma contraseña.</div>
-                        </div>
-                    </form>
-                </div>
-                <div class="modal-footer">
-                    <button type="submit" form="frmAdmin" class="btn btn-primary" id="btnGuardarAdmin">
-                        Guardar Administrador
-                    </button>
-                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cerrar</button>
-                </div>
-            </div>
-        </div>
-    </div>
-
     <!-- Modal Confirmación Baja Lógica / Reactivación -->
     <div class="modal fade" id="modalEstadoUsuario" tabindex="-1" aria-labelledby="modalEstadoTitulo" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered">
@@ -414,8 +347,11 @@
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/js/bootstrap.bundle.min.js"
         integrity="sha384-FKyoEForCGlyvwx9Hj09JcYn3nv7wiPVlz7YYwJrWVcXK/BmnVDxM+D2scQbITxI"
         crossorigin="anonymous"></script>
+    <script src="https://cdn.datatables.net/3.1.4/js/dataTables.min.js"></script>
+    <script src="https://cdn.datatables.net/3.1.4/js/dataTables.bootstrap5.min.js"></script>
     <script src="js/config.js"></script>
     <script src="js/auth.js"></script>
+    <script src="js/tabla.js"></script>
     <script src="js/usuarios.js"></script>
 </body>
 

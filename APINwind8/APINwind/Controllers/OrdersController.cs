@@ -48,7 +48,7 @@ public class OrdersController : ControllerBase
         return int.TryParse(raw, out var empId) ? empId : null;
     }
 
-    private static OrderResponseDto MapearPedido(Order order)
+    private static OrderResponseDto MapearPedido(Order order, bool incluirDatosInternos)
     {
         var detalles = order.OrderDetails.Select(d =>
         {
@@ -57,11 +57,9 @@ public class OrdersController : ControllerBase
             var subtotal = d.UnitPrice * cantidad * (1m - (decimal)descuento);
             return new OrderDetailResponseDto
             {
-                ProductId = d.ProductId,
-                ProductName = d.Product?.ProductName ?? $"Producto #{d.ProductId}",
+                ProductName = d.Product?.ProductName ?? "Producto no disponible",
                 UnitPrice = d.UnitPrice,
                 Quantity = (short)Math.Clamp(cantidad, short.MinValue, short.MaxValue),
-                Discount = descuento,
                 Subtotal = Math.Round(subtotal, 4)
             };
         }).ToList();
@@ -74,14 +72,11 @@ public class OrdersController : ControllerBase
             OrderId = order.OrderId,
             CustomerId = order.CustomerId,
             CustomerCompanyName = order.Customer?.CompanyName,
-            EmployeeId = order.EmployeeId,
-            EmployeeName = order.Employee is null
+            EmployeeName = !incluirDatosInternos || order.Employee is null
                 ? null
                 : $"{order.Employee.FirstName} {order.Employee.LastName}".Trim(),
             OrderDate = order.OrderDate,
-            ShipVia = order.ShipVia,
             ShipperName = order.ShipViaNavigation?.CompanyName,
-            Freight = flete,
             ShipName = order.ShipName,
             ShipAddress = order.ShipAddress,
             ShipCity = order.ShipCity,
@@ -94,26 +89,20 @@ public class OrdersController : ControllerBase
     }
 
     [HttpGet]
-    public async Task<ActionResult<IEnumerable<OrderResponseDto>>> GetOrders()
+    public async Task<ActionResult<IEnumerable<OrderSummaryDto>>> GetOrders()
     {
         var rol = ObtenerRolActual();
-        var query = _context.Orders
-            .AsNoTracking()
-            .Include(o => o.Customer)
-            .Include(o => o.Employee)
-            .Include(o => o.ShipViaNavigation)
-            .Include(o => o.OrderDetails)
-                .ThenInclude(d => d.Product)
-            .AsQueryable();
+        var esCliente = string.Equals(rol, "Cliente", StringComparison.OrdinalIgnoreCase);
+        var query = _context.Orders.AsNoTracking().AsQueryable();
 
-        if (string.Equals(rol, "Cliente", StringComparison.OrdinalIgnoreCase))
+        if (esCliente)
         {
             var customerIdSesion = ObtenerCustomerIdSesion()?.Trim().ToUpperInvariant();
             if (string.IsNullOrEmpty(customerIdSesion))
             {
                 return StatusCode(StatusCodes.Status403Forbidden, new
                 {
-                    mensaje = "La sesión del cliente no tiene un CustomerId asociado."
+                    mensaje = "Tu cuenta no tiene una ficha de cliente vinculada."
                 });
             }
 
@@ -128,12 +117,39 @@ public class OrdersController : ControllerBase
             });
         }
 
-        var pedidos = await query
+        // Proyección mínima para el listado sin cargar ni devolver los detalles completos
+        var filas = await query
             .OrderByDescending(o => o.OrderDate)
             .ThenByDescending(o => o.OrderId)
+            .Select(o => new
+            {
+                o.OrderId,
+                CustomerId = esCliente ? null : o.CustomerId,
+                CustomerCompanyName = esCliente || o.Customer == null ? null : o.Customer.CompanyName,
+                o.OrderDate,
+                ShipperName = o.ShipViaNavigation == null ? null : o.ShipViaNavigation.CompanyName,
+                o.Freight,
+                Detalles = o.OrderDetails.Select(d => new { d.UnitPrice, d.Quantity, d.Discount })
+            })
             .ToListAsync();
 
-        return Ok(pedidos.Select(MapearPedido).ToList());
+        var resumen = filas.Select(o =>
+        {
+            var totalProductos = o.Detalles.Sum(d =>
+                d.UnitPrice * Convert.ToInt32(d.Quantity) * (1m - (decimal)Convert.ToSingle(d.Discount)));
+
+            return new OrderSummaryDto
+            {
+                OrderId = o.OrderId,
+                CustomerId = o.CustomerId,
+                CustomerCompanyName = o.CustomerCompanyName,
+                OrderDate = o.OrderDate,
+                ShipperName = o.ShipperName,
+                Total = Math.Round(totalProductos + (o.Freight ?? 0m), 4)
+            };
+        }).ToList();
+
+        return Ok(resumen);
     }
 
     [HttpGet("{id:int}")]
@@ -180,49 +196,24 @@ public class OrdersController : ControllerBase
             });
         }
 
-        return Ok(MapearPedido(pedido));
+        return Ok(MapearPedido(pedido, !string.Equals(rol, "Cliente", StringComparison.OrdinalIgnoreCase)));
     }
 
     [HttpPost]
     public async Task<ActionResult<OrderResponseDto>> PostOrder([FromBody] OrderCreateDto dto)
     {
-        if (!ModelState.IsValid)
-        {
-            var primerError = ModelState.Values
-                .SelectMany(v => v.Errors)
-                .Select(e => e.ErrorMessage)
-                .FirstOrDefault() ?? "Datos de venta inválidos.";
-
-            return BadRequest(new { mensaje = primerError });
-        }
-
         if (dto.Detalles is null || dto.Detalles.Count == 0)
         {
             return BadRequest(new { mensaje = "La venta debe contener al menos un producto." });
         }
 
-        string? shipName;
-        string? shipAddress;
-        string? shipCity;
-        string? shipRegion;
-        string? shipPostalCode;
-        string? shipCountry;
-        string? customerIdLimpio;
-
-        try
-        {
-            shipName = LimpiarTexto(dto.ShipName);
-            shipAddress = LimpiarTexto(dto.ShipAddress);
-            shipCity = LimpiarTexto(dto.ShipCity);
-            shipRegion = LimpiarTexto(dto.ShipRegion);
-            shipPostalCode = LimpiarTexto(dto.ShipPostalCode);
-            shipCountry = LimpiarTexto(dto.ShipCountry);
-            customerIdLimpio = LimpiarTexto(dto.CustomerId);
-        }
-        catch (ArgumentException ex)
-        {
-            return BadRequest(new { mensaje = ex.Message });
-        }
+        string? shipName = LimpiarTexto(dto.ShipName);
+        string? shipAddress = LimpiarTexto(dto.ShipAddress);
+        string? shipCity = LimpiarTexto(dto.ShipCity);
+        string? shipRegion = LimpiarTexto(dto.ShipRegion);
+        string? shipPostalCode = LimpiarTexto(dto.ShipPostalCode);
+        string? shipCountry = LimpiarTexto(dto.ShipCountry);
+        string? customerIdLimpio = LimpiarTexto(dto.CustomerId);
 
         var rol = ObtenerRolActual();
         string customerIdFinal;
@@ -235,7 +226,7 @@ public class OrdersController : ControllerBase
             {
                 return StatusCode(StatusCodes.Status403Forbidden, new
                 {
-                    mensaje = "No se encontró un CustomerId válido en la sesión del cliente."
+                    mensaje = "Tu cuenta no tiene una ficha de cliente vinculada."
                 });
             }
 
@@ -247,7 +238,7 @@ public class OrdersController : ControllerBase
             var solicitado = (customerIdLimpio ?? string.Empty).ToUpperInvariant();
             if (solicitado.Length != 5)
             {
-                return BadRequest(new { mensaje = "Debes seleccionar un CustomerId válido de 5 caracteres." });
+                return BadRequest(new { mensaje = "Debes seleccionar un cliente válido de 5 caracteres." });
             }
 
             customerIdFinal = solicitado;
@@ -301,6 +292,13 @@ public class OrdersController : ControllerBase
                 return BadRequest(new { mensaje = "No se pueden registrar ventas a un cliente dado de baja." });
             }
 
+            if (string.Equals(rol, "Cliente", StringComparison.OrdinalIgnoreCase) &&
+                (string.IsNullOrWhiteSpace(cliente.CompanyName) || string.IsNullOrWhiteSpace(cliente.Phone)))
+            {
+                await transaction.RollbackAsync();
+                return BadRequest(new { mensaje = "Completa tu empresa y teléfono en tu perfil antes de realizar un pedido." });
+            }
+
             if (dto.ShipVia.HasValue)
             {
                 var existeShipper = await _context.Shippers
@@ -308,7 +306,7 @@ public class OrdersController : ControllerBase
                 if (!existeShipper)
                 {
                     await transaction.RollbackAsync();
-                    return BadRequest(new { mensaje = "La paquetería (ShipVia) seleccionada no existe." });
+                    return BadRequest(new { mensaje = "La paquetería seleccionada no existe." });
                 }
             }
 
@@ -324,6 +322,7 @@ public class OrdersController : ControllerBase
 
             var idsProductos = itemsAgrupados.Select(x => x.ProductId).ToList();
             var productosBd = await _context.Products
+                .AsNoTracking()
                 .Where(p => idsProductos.Contains(p.ProductId))
                 .ToDictionaryAsync(p => p.ProductId);
 
@@ -347,7 +346,7 @@ public class OrdersController : ControllerBase
                 if (!productosBd.TryGetValue(item.ProductId, out var producto))
                 {
                     await transaction.RollbackAsync();
-                    return BadRequest(new { mensaje = $"El producto con ID {item.ProductId} no existe." });
+                    return BadRequest(new { mensaje = "Uno de los productos seleccionados no existe." });
                 }
 
                 if (producto.Discontinued == true)
@@ -369,7 +368,23 @@ public class OrdersController : ControllerBase
                 var cantidadFinal = (short)item.SumaCantidad;
                 var precioReal = producto.UnitPrice ?? 0m;
 
-                producto.UnitsInStock = stockActual - cantidadFinal;
+                // Descuento atómico en BD para evitar sobreventa si hay compras al mismo tiempo
+                var filasActualizadas = await _context.Products
+                    .Where(p => p.ProductId == producto.ProductId &&
+                                p.Discontinued != true &&
+                                (p.UnitsInStock ?? 0) >= cantidadFinal)
+                    .ExecuteUpdateAsync(s => s.SetProperty(
+                        p => p.UnitsInStock,
+                        p => (p.UnitsInStock ?? 0) - cantidadFinal));
+
+                if (filasActualizadas == 0)
+                {
+                    await transaction.RollbackAsync();
+                    return BadRequest(new
+                    {
+                        mensaje = $"El stock de '{producto.ProductName}' cambió. Intenta nuevamente."
+                    });
+                }
 
                 orden.OrderDetails.Add(new OrderDetail
                 {
@@ -393,7 +408,7 @@ public class OrdersController : ControllerBase
                     .ThenInclude(d => d.Product)
                 .FirstAsync(o => o.OrderId == orden.OrderId);
 
-            return CreatedAtAction(nameof(GetOrder), new { id = ordenGuardada.OrderId }, MapearPedido(ordenGuardada));
+            return CreatedAtAction(nameof(GetOrder), new { id = ordenGuardada.OrderId }, MapearPedido(ordenGuardada, !string.Equals(rol, "Cliente", StringComparison.OrdinalIgnoreCase)));
         }
         catch
         {
@@ -411,8 +426,7 @@ public class OrdersController : ControllerBase
             .Select(s => new ShipperResponseDto
             {
                 ShipperId = s.ShipperId,
-                CompanyName = s.CompanyName,
-                Phone = s.Phone
+                CompanyName = s.CompanyName
             })
             .ToListAsync();
 

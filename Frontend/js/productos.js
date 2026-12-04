@@ -13,7 +13,6 @@ const modalProductoElement = document.getElementById('modalProducto');
 const modalEstadoElement = document.getElementById('modalEstadoProducto');
 const tablaElement = document.getElementById('listaProductos');
 
-// Construye la alerta con textContent para evitar XSS si el mensaje trae HTML
 function mostrarAlerta(mensaje, tipo = 'success') {
     const contenedor = document.getElementById('contenedorAlertas');
     if (!contenedor) return;
@@ -45,7 +44,6 @@ function mostrarAlerta(mensaje, tipo = 'success') {
     }, 5000);
 }
 
-// Escapa caracteres HTML al renderizar celdas en DataTables
 function escapeHtml(texto) {
     if (texto === null || texto === undefined) return '';
     return String(texto)
@@ -110,7 +108,6 @@ function extraerMensajeErrorXhr(xhr, fallback) {
     }
 }
 
-// Verifica sesión y rol antes de mostrar la pantalla para proteger el acceso por URL
 async function verificarAccesoGestion() {
     if (typeof verificarAccesoPorRol === 'function') {
         return await verificarAccesoPorRol(ROLES_GESTION, 'catalogo.html');
@@ -228,29 +225,9 @@ async function cargarProductos() {
             contenidoPrincipal.classList.remove('d-none');
         }
 
-        if (tablaProductos) {
-            tablaProductos.clear();
-            tablaProductos.rows.add(data);
-            tablaProductos.draw();
-            return;
-        }
-
-        tablaProductos = new DataTable('#listaProductos', {
+        tablaProductos = actualizarOCrearDataTable(tablaProductos, '#listaProductos', {
+            entidad: 'productos',
             data: data,
-            language: {
-                search: "Buscar:",
-                lengthMenu: "Mostrar _MENU_ productos",
-                info: "Mostrando _START_ a _END_ de _TOTAL_ productos",
-                infoEmpty: "No hay productos disponibles",
-                infoFiltered: "(filtrado de _MAX_ registros totales)",
-                zeroRecords: "No se encontraron productos coincidentes",
-                paginate: {
-                    first: "Primero",
-                    last: "Último",
-                    next: "Siguiente",
-                    previous: "Anterior"
-                }
-            },
             columns: [
                 {
                     title: 'ID',
@@ -261,22 +238,24 @@ async function cargarProductos() {
                 {
                     title: 'Producto',
                     data: 'productName',
-                    render: valor => escapeHtml(valor)
+                    render: (valor, type) => type === 'display' ? escapeHtml(valor) : (valor ?? '')
                 },
                 {
                     title: 'Proveedor',
                     data: 'supplier',
-                    render: valor => escapeHtml(valor)
+                    render: (valor, type) => type === 'display' ? escapeHtml(valor) : (valor ?? '')
                 },
                 {
                     title: 'Categoría',
                     data: 'category',
-                    render: valor => escapeHtml(valor)
+                    render: (valor, type) => type === 'display' ? escapeHtml(valor) : (valor ?? '')
                 },
                 {
                     title: 'Precio',
                     data: 'unitPrice',
-                    render: valor => valor != null ? `$${parseFloat(valor).toFixed(2)}` : '$0.00'
+                    render: (valor, type) => (type === 'display' || type === 'filter')
+                        ? (valor != null ? `$${parseFloat(valor).toFixed(2)}` : '$0.00')
+                        : Number(valor ?? 0)
                 },
                 {
                     title: 'Existencia',
@@ -286,14 +265,22 @@ async function cargarProductos() {
                 {
                     title: 'Estado',
                     data: 'discontinued',
-                    render: valor => valor
-                        ? '<span class="badge badge-descontinuado">Descontinuado</span>'
-                        : '<span class="badge badge-activo">Activo</span>'
+                    filtroOpciones: ['Activo', 'Descontinuado'],
+                    render: (valor, type) => {
+                        const texto = valor ? 'Descontinuado' : 'Activo';
+                        if (type !== 'display') {
+                            return texto;
+                        }
+                        return valor
+                            ? `<span class="badge badge-descontinuado">${texto}</span>`
+                            : `<span class="badge badge-activo">${texto}</span>`;
+                    }
                 },
                 {
                     title: 'Acciones',
                     data: null,
                     orderable: false,
+                    searchable: false,
                     render: (data, type, row) => {
                         const id = Number(row.productId);
                         const botonEstado = row.discontinued
@@ -551,7 +538,7 @@ function abrirModalCambioEstado(producto) {
     modalEstadoInstance.show();
 }
 
-// Delegación de eventos en la tabla para evitar inyección en atributos onclick
+// Delegación de eventos para editar y cambiar estado
 if (tablaElement) {
     tablaElement.addEventListener('click', (event) => {
         const btnEditar = event.target.closest('.btn-editar-producto');

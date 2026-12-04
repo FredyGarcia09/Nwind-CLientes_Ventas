@@ -3,9 +3,6 @@ using APINwind.Utils;
 
 namespace APINwind.DTOs.Auth
 {
-    /// <summary>
-    /// Datos requeridos para el registro autónomo de un cliente.
-    /// </summary>
     public class RegisterClienteDto
     {
         [Required(ErrorMessage = "El nombre completo es obligatorio.")]

@@ -10,12 +10,12 @@ const REGLAS_LOGIN = [
         id: 'Email',
         etiqueta: 'Correo electrónico',
         requerido: true,
-        min: 6,
+        min: 0,
         max: 100,
         patron: PATRONES_VALIDACION.email,
         mensajeRequerido: 'El correo electrónico es obligatorio.',
-        mensajeLongitud: 'Ingresa un correo electrónico válido, por ejemplo: nombre@correo.com (entre 6 y 100 caracteres, sin espacios ni acentos).',
-        mensajePatron: 'Ingresa un correo electrónico válido, por ejemplo: nombre@correo.com (entre 6 y 100 caracteres, sin espacios ni acentos).'
+        mensajeLongitud: 'Ingresa un correo electrónico válido.',
+        mensajePatron: 'Ingresa un correo electrónico válido.'
     },
     {
         id: 'Password',
@@ -23,12 +23,10 @@ const REGLAS_LOGIN = [
         requerido: true,
         sinTrim: true,
         sinXss: true,
-        min: 8,
+        min: 0,
         max: 100,
-        patron: PATRONES_VALIDACION.contrasena,
         mensajeRequerido: 'La contraseña es obligatoria.',
-        mensajeLongitud: 'La contraseña debe tener al menos 8 caracteres, incluyendo una letra mayúscula, una minúscula y un número.',
-        mensajePatron: 'La contraseña debe tener al menos 8 caracteres, incluyendo una letra mayúscula, una minúscula y un número.'
+        mensajeLongitud: 'La contraseña excede la longitud permitida.'
     }
 ];
 
@@ -48,7 +46,6 @@ function limpiarFormularioLogin() {
     reiniciarRecaptcha();
 }
 
-// Muestra mensajes recibidos por redirección (ej. cuenta desactivada o registro exitoso)
 function mostrarMensajesUrl() {
     const params = new URLSearchParams(window.location.search);
     const errorMsg = params.get('error');
@@ -65,11 +62,10 @@ function mostrarMensajesUrl() {
     }
 }
 
-// Redirige al inicio correspondiente según rol si ya hay sesión activa
 async function verificarSesionPrevia() {
     const resultado = await obtenerSesionActual();
     if (resultado.autenticado && resultado.usuario) {
-        redirigirSegunRol(resultado.usuario.rol);
+        redirigirSegunRol(resultado.usuario.rol, resultado.usuario.perfilCompleto);
     }
 }
 
@@ -84,10 +80,45 @@ if (btnTogglePassword && inputPassword) {
     });
 }
 
+const enlaceRegistro = document.querySelector('a[href="registro.html"]');
+if (enlaceRegistro) {
+    enlaceRegistro.addEventListener('mousedown', (event) => {
+        event.preventDefault();
+        if (typeof limpiarEstilosValidacion === 'function') {
+            limpiarEstilosValidacion(frmLogin);
+        }
+    });
+}
+
 if (btnGoogleLogin) {
+    btnGoogleLogin.addEventListener('mousedown', (event) => {
+        event.preventDefault();
+        if (typeof limpiarEstilosValidacion === 'function') {
+            limpiarEstilosValidacion(frmLogin);
+        }
+    });
+
     btnGoogleLogin.addEventListener('click', () => {
+        if (typeof limpiarEstilosValidacion === 'function') {
+            limpiarEstilosValidacion(frmLogin);
+        }
+
+        const captchaToken = obtenerTokenRecaptcha();
+        if (!captchaToken) {
+            mostrarAlertaSegura(
+                'contenedorAlertas',
+                'Por favor completa la casilla de verificación "No soy un robot" antes de continuar con Google.',
+                'warning'
+            );
+            const captchaEl = document.getElementById('captchaContainer');
+            if (captchaEl) {
+                captchaEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+            return;
+        }
+
         const returnUrl = new URL('login.html', window.location.href).href;
-        window.location.href = `${API_BASE_URL}/auth/GoogleOAuth/google?returnUrl=${encodeURIComponent(returnUrl)}`;
+        window.location.href = `${API_BASE_URL}/auth/GoogleOAuth/google?returnUrl=${encodeURIComponent(returnUrl)}&captchaToken=${encodeURIComponent(captchaToken)}`;
     });
 }
 
@@ -134,8 +165,8 @@ if (frmLogin) {
 
             if (respuesta.ok) {
                 const data = await respuesta.json();
-                const rol = data?.usuario?.rol;
-                redirigirSegunRol(rol);
+                const usuario = data?.usuario;
+                redirigirSegunRol(usuario?.rol, usuario?.perfilCompleto);
                 return;
             }
 

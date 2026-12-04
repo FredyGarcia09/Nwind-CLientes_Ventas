@@ -1,20 +1,17 @@
 let listaUsuarios = [];
+const mapaUsuarios = new Map();
+let tablaUsuarios = null;
 let adminEnSesionId = null;
 
 let modalEmpleadoInstance = null;
-let modalAdminInstance = null;
 let modalEstadoInstance = null;
 
 let parContrasenaEmpleado = null;
-let parContrasenaAdmin = null;
 
 const contenidoProtegido = document.getElementById('contenidoProtegido');
-const tbodyUsuarios = document.getElementById('tbodyUsuarios');
-const txtBuscarUsuario = document.getElementById('txtBuscarUsuario');
-const filtroRol = document.getElementById('filtroRol');
 
 const frmEmpleado = document.getElementById('frmEmpleado');
-const frmAdmin = document.getElementById('frmAdmin');
+const selectEmpRol = document.getElementById('EmpRol');
 
 function obtenerFechaHoyLocal() {
     const ahora = new Date();
@@ -208,31 +205,6 @@ const REGLAS_EMPLEADO = [
     }
 ];
 
-const REGLAS_ADMIN = [
-    {
-        id: 'AdmNombre',
-        etiqueta: 'Nombre completo',
-        requerido: true,
-        min: 3,
-        max: 150,
-        patron: PATRONES_VALIDACION.nombrePersona,
-        mensajeRequerido: 'El nombre completo es obligatorio.',
-        mensajeLongitud: 'Ingresa un nombre válido que empiece con una letra (no puede iniciar con números ni tener emojis).',
-        mensajePatron: 'Ingresa un nombre válido que empiece con una letra (no puede iniciar con números ni tener emojis).'
-    },
-    {
-        id: 'AdmEmail',
-        etiqueta: 'Correo electrónico',
-        requerido: true,
-        min: 6,
-        max: 100,
-        patron: PATRONES_VALIDACION.email,
-        mensajeRequerido: 'El correo electrónico es obligatorio.',
-        mensajeLongitud: 'Ingresa un correo electrónico válido, por ejemplo: nombre@correo.com (entre 6 y 100 caracteres, sin espacios ni acentos).',
-        mensajePatron: 'Ingresa un correo electrónico válido, por ejemplo: nombre@correo.com (entre 6 y 100 caracteres, sin espacios ni acentos).'
-    }
-];
-
 function leerValorTrim(id) {
     const el = document.getElementById(id);
     return el ? el.value.trim() : '';
@@ -241,13 +213,6 @@ function leerValorTrim(id) {
 function leerValorOpcional(id) {
     const v = leerValorTrim(id);
     return v.length > 0 ? v : null;
-}
-
-function crearBadge(texto, claseBadge) {
-    const span = document.createElement('span');
-    span.className = `badge ${claseBadge}`;
-    span.textContent = texto;
-    return span;
 }
 
 function obtenerClaseRol(rol) {
@@ -284,92 +249,73 @@ function actualizarLimitesFechasModal() {
 }
 
 function renderizarTablaUsuarios() {
-    tbodyUsuarios.textContent = '';
-
-    const termino = (txtBuscarUsuario.value || '').trim().toLowerCase();
-    const rolSeleccionado = filtroRol.value;
-
-    const filtrados = listaUsuarios.filter(u => {
-        if (rolSeleccionado && u.rol !== rolSeleccionado) return false;
-        if (!termino) return true;
-
-        const textoVinculo = describirVinculo(u).toLowerCase();
-        return (
-            (u.nombre || '').toLowerCase().includes(termino) ||
-            (u.email || '').toLowerCase().includes(termino) ||
-            (u.rol || '').toLowerCase().includes(termino) ||
-            textoVinculo.includes(termino)
-        );
+    tablaUsuarios = actualizarOCrearDataTable(tablaUsuarios, '#tablaUsuarios', {
+        entidad: 'usuarios',
+        data: listaUsuarios,
+        columns: [
+            {
+                title: 'ID',
+                data: 'id',
+                render: (valor, type) => (type === 'sort' || type === 'type') ? Number(valor) : String(valor ?? '')
+            },
+            {
+                title: 'Nombre',
+                data: 'nombre',
+                className: 'fw-medium',
+                render: (valor, type) => type === 'display' ? escapeHtml(valor || '') : (valor || '')
+            },
+            {
+                title: 'Correo',
+                data: 'email',
+                render: (valor, type) => type === 'display' ? escapeHtml(valor || '') : (valor || '')
+            },
+            {
+                title: 'Rol',
+                data: 'rol',
+                filtroOpciones: ['Administrador', 'Empleado', 'Cliente'],
+                render: (valor, type) => type === 'display'
+                    ? `<span class="badge ${obtenerClaseRol(valor)}">${escapeHtml(valor || '')}</span>`
+                    : (valor || '')
+            },
+            {
+                title: 'Vínculo / Puesto',
+                data: u => describirVinculo(u),
+                className: 'small text-secondary',
+                render: (valor, type) => type === 'display' ? escapeHtml(valor) : valor
+            },
+            {
+                title: 'Estado',
+                data: u => (u.activo ? 'Activo' : 'Inactivo'),
+                filtroOpciones: ['Activo', 'Inactivo'],
+                render: (valor, type) => {
+                    if (type !== 'display') return valor;
+                    const clase = valor === 'Activo' ? 'badge-activo' : 'badge-inactivo';
+                    return `<span class="badge ${clase}">${valor}</span>`;
+                }
+            },
+            {
+                title: 'Acciones',
+                data: null,
+                orderable: false,
+                searchable: false,
+                className: 'text-end',
+                render: (data, type, usuario) => {
+                    if (usuario.id === adminEnSesionId && usuario.activo) {
+                        return '<span class="text-secondary small">Sesión actual</span>';
+                    }
+                    const id = Number(usuario.id);
+                    const clase = usuario.activo ? 'btn-outline-danger' : 'btn-outline-success';
+                    const icono = usuario.activo ? 'bi-slash-circle' : 'bi-arrow-counterclockwise';
+                    const texto = usuario.activo ? 'Desactivar' : 'Reactivar';
+                    return `
+                        <button type="button" class="btn ${clase} btn-sm btn-estado-usuario" data-id="${id}">
+                            <i class="bi ${icono} me-1"></i>${texto}
+                        </button>
+                    `;
+                }
+            }
+        ]
     });
-
-    if (filtrados.length === 0) {
-        const tr = document.createElement('tr');
-        const td = document.createElement('td');
-        td.colSpan = 7;
-        td.className = 'text-center text-secondary py-4';
-        td.textContent = 'No hay usuarios que coincidan con el filtro.';
-        tr.appendChild(td);
-        tbodyUsuarios.appendChild(tr);
-        return;
-    }
-
-    const fragmento = document.createDocumentFragment();
-
-    filtrados.forEach(usuario => {
-        const tr = document.createElement('tr');
-
-        const tdId = document.createElement('td');
-        tdId.textContent = String(usuario.id);
-
-        const tdNombre = document.createElement('td');
-        tdNombre.className = 'fw-medium';
-        tdNombre.textContent = usuario.nombre || '';
-
-        const tdEmail = document.createElement('td');
-        tdEmail.textContent = usuario.email || '';
-
-        const tdRol = document.createElement('td');
-        tdRol.appendChild(crearBadge(usuario.rol || '', obtenerClaseRol(usuario.rol)));
-
-        const tdVinculo = document.createElement('td');
-        tdVinculo.className = 'small text-secondary';
-        tdVinculo.textContent = describirVinculo(usuario);
-
-        const tdEstado = document.createElement('td');
-        tdEstado.appendChild(
-            crearBadge(usuario.activo ? 'Activo' : 'Inactivo', usuario.activo ? 'badge-activo' : 'badge-inactivo')
-        );
-
-        const tdAcciones = document.createElement('td');
-        tdAcciones.className = 'text-end';
-
-        if (usuario.id === adminEnSesionId && usuario.activo) {
-            const spanActual = document.createElement('span');
-            spanActual.className = 'text-secondary small';
-            spanActual.textContent = 'Sesión actual';
-            tdAcciones.appendChild(spanActual);
-        } else {
-            const btnEstado = document.createElement('button');
-            btnEstado.type = 'button';
-            btnEstado.className = usuario.activo
-                ? 'btn btn-outline-danger btn-sm'
-                : 'btn btn-outline-success btn-sm';
-            btnEstado.textContent = usuario.activo ? 'Desactivar' : 'Reactivar';
-            btnEstado.addEventListener('click', () => abrirModalEstado(usuario));
-            tdAcciones.appendChild(btnEstado);
-        }
-
-        tr.appendChild(tdId);
-        tr.appendChild(tdNombre);
-        tr.appendChild(tdEmail);
-        tr.appendChild(tdRol);
-        tr.appendChild(tdVinculo);
-        tr.appendChild(tdEstado);
-        tr.appendChild(tdAcciones);
-        fragmento.appendChild(tr);
-    });
-
-    tbodyUsuarios.appendChild(fragmento);
 }
 
 async function cargarUsuarios() {
@@ -394,6 +340,8 @@ async function cargarUsuarios() {
         }
 
         listaUsuarios = await respuesta.json();
+        mapaUsuarios.clear();
+        listaUsuarios.forEach(u => mapaUsuarios.set(u.id, u));
         renderizarTablaUsuarios();
     } catch (error) {
         console.error('Error al cargar usuarios:', error);
@@ -453,13 +401,21 @@ if (frmEmpleado) {
             notes: leerValorOpcional('EmpNotes')
         };
 
+        const rolSeleccionado = selectEmpRol && selectEmpRol.value === 'Administrador'
+            ? 'Administrador'
+            : 'Empleado';
+        const esAdmin = rolSeleccionado === 'Administrador';
+        const endpoint = esAdmin
+            ? `${API_BASE_URL}/api/Users/administradores`
+            : `${API_BASE_URL}/api/Users/empleados`;
+
         const btnGuardar = document.getElementById('btnGuardarEmpleado');
-        const textoOriginal = btnGuardar.textContent;
+        const textoOriginal = esAdmin ? 'Guardar Administrador' : 'Guardar Empleado';
         btnGuardar.disabled = true;
         btnGuardar.textContent = 'Guardando...';
 
         try {
-            const respuesta = await fetch(`${API_BASE_URL}/api/Users/empleados`, {
+            const respuesta = await fetch(endpoint, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 credentials: 'include',
@@ -474,15 +430,23 @@ if (frmEmpleado) {
             if (respuesta.ok) {
                 const data = await respuesta.json();
                 modalEmpleadoInstance.hide();
-                mostrarAlertaSegura('contenedorAlertas', data.mensaje || 'Empleado registrado exitosamente.', 'success', 5000);
+                mostrarAlertaSegura(
+                    'contenedorAlertas',
+                    data.mensaje || (esAdmin ? 'Administrador registrado exitosamente.' : 'Empleado registrado exitosamente.'),
+                    'success',
+                    5000
+                );
                 await cargarUsuarios();
             } else {
                 limpiarCamposContrasena('EmpPassword', 'EmpConfirmPassword');
-                const msg = await leerMensajeError(respuesta, 'No se pudo registrar el empleado.');
+                const msg = await leerMensajeError(
+                    respuesta,
+                    esAdmin ? 'No se pudo registrar el administrador.' : 'No se pudo registrar el empleado.'
+                );
                 mostrarAlertaSegura('alertasModalEmpleado', msg, 'danger');
             }
         } catch (error) {
-            console.error('Error al registrar empleado:', error);
+            console.error('Error al registrar personal:', error);
             limpiarCamposContrasena('EmpPassword', 'EmpConfirmPassword');
             mostrarAlertaSegura('alertasModalEmpleado', 'Error de conexión con el servidor.', 'danger');
         } finally {
@@ -492,68 +456,27 @@ if (frmEmpleado) {
     });
 }
 
-if (frmAdmin) {
-    inicializarValidacionEnTiempoReal(REGLAS_ADMIN);
-    parContrasenaAdmin = configurarParContrasena('AdmPassword', 'AdmConfirmPassword');
+function actualizarEncabezadoModalPersonal() {
+    const esAdmin = selectEmpRol && selectEmpRol.value === 'Administrador';
+    const titulo = document.getElementById('modalEmpleadoTitulo');
+    const btnGuardar = document.getElementById('btnGuardarEmpleado');
+    if (titulo) {
+        titulo.textContent = esAdmin ? 'Registrar Nuevo Administrador' : 'Registrar Nuevo Empleado';
+    }
+    if (btnGuardar && !btnGuardar.disabled) {
+        btnGuardar.textContent = esAdmin ? 'Guardar Administrador' : 'Guardar Empleado';
+    }
+}
 
-    frmAdmin.addEventListener('submit', async (event) => {
-        event.preventDefault();
-
-        const errorTexto = validarCamposTexto(REGLAS_ADMIN);
-        const errorPassword = parContrasenaAdmin.validar();
-        const primerError = errorTexto || errorPassword;
-
-        if (primerError) {
-            mostrarAlertaSegura('alertasModalAdmin', primerError, 'warning');
-            const primerInvalido = frmAdmin.querySelector('.is-invalid');
-            if (primerInvalido) primerInvalido.focus();
-            return;
-        }
-
-        const payload = {
-            nombre: leerValorTrim('AdmNombre'),
-            email: leerValorTrim('AdmEmail'),
-            password: document.getElementById('AdmPassword').value,
-            confirmPassword: document.getElementById('AdmConfirmPassword').value
-        };
-
-        const btnGuardar = document.getElementById('btnGuardarAdmin');
-        const textoOriginal = btnGuardar.textContent;
-        btnGuardar.disabled = true;
-        btnGuardar.textContent = 'Guardando...';
-
-        try {
-            const respuesta = await fetch(`${API_BASE_URL}/api/Users/administradores`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                credentials: 'include',
-                body: JSON.stringify(payload)
-            });
-
-            if (respuesta.status === 401) {
-                window.location.href = 'login.html';
-                return;
-            }
-
-            if (respuesta.ok) {
-                const data = await respuesta.json();
-                modalAdminInstance.hide();
-                mostrarAlertaSegura('contenedorAlertas', data.mensaje || 'Administrador registrado exitosamente.', 'success', 5000);
-                await cargarUsuarios();
-            } else {
-                limpiarCamposContrasena('AdmPassword', 'AdmConfirmPassword');
-                const msg = await leerMensajeError(respuesta, 'No se pudo registrar el administrador.');
-                mostrarAlertaSegura('alertasModalAdmin', msg, 'danger');
-            }
-        } catch (error) {
-            console.error('Error al registrar administrador:', error);
-            limpiarCamposContrasena('AdmPassword', 'AdmConfirmPassword');
-            mostrarAlertaSegura('alertasModalAdmin', 'Error de conexión con el servidor.', 'danger');
-        } finally {
-            btnGuardar.disabled = false;
-            btnGuardar.textContent = textoOriginal;
-        }
-    });
+function abrirModalPersonal(rolInicial) {
+    limpiarValidacionFormulario(frmEmpleado);
+    if (selectEmpRol) {
+        selectEmpRol.value = rolInicial === 'Administrador' ? 'Administrador' : 'Empleado';
+    }
+    document.getElementById('alertasModalEmpleado').textContent = '';
+    actualizarEncabezadoModalPersonal();
+    actualizarLimitesFechasModal();
+    modalEmpleadoInstance.show();
 }
 
 function abrirModalEstado(usuario) {
@@ -619,7 +542,6 @@ if (btnConfirmarEstado) {
 
 document.addEventListener('DOMContentLoaded', async () => {
     modalEmpleadoInstance = new bootstrap.Modal(document.getElementById('modalEmpleado'));
-    modalAdminInstance = new bootstrap.Modal(document.getElementById('modalAdmin'));
     modalEstadoInstance = new bootstrap.Modal(document.getElementById('modalEstadoUsuario'));
 
     inicializarLogout();
@@ -631,21 +553,19 @@ document.addEventListener('DOMContentLoaded', async () => {
     contenidoProtegido.classList.remove('d-none');
     actualizarLimitesFechasModal();
 
-    document.getElementById('btnNuevoEmpleado').addEventListener('click', () => {
-        limpiarValidacionFormulario(frmEmpleado);
-        document.getElementById('alertasModalEmpleado').textContent = '';
-        actualizarLimitesFechasModal();
-        modalEmpleadoInstance.show();
-    });
+    if (selectEmpRol) {
+        selectEmpRol.addEventListener('change', actualizarEncabezadoModalPersonal);
+    }
 
-    document.getElementById('btnNuevoAdmin').addEventListener('click', () => {
-        limpiarValidacionFormulario(frmAdmin);
-        document.getElementById('alertasModalAdmin').textContent = '';
-        modalAdminInstance.show();
-    });
+    document.getElementById('btnNuevoEmpleado').addEventListener('click', () => abrirModalPersonal('Empleado'));
+    document.getElementById('btnNuevoAdmin').addEventListener('click', () => abrirModalPersonal('Administrador'));
 
-    txtBuscarUsuario.addEventListener('input', renderizarTablaUsuarios);
-    filtroRol.addEventListener('change', renderizarTablaUsuarios);
+    document.getElementById('tablaUsuarios').addEventListener('click', event => {
+        const btnEstado = event.target.closest('.btn-estado-usuario');
+        if (!btnEstado) return;
+        const usuario = mapaUsuarios.get(Number(btnEstado.dataset.id));
+        if (usuario) abrirModalEstado(usuario);
+    });
 
     await cargarUsuarios();
 });

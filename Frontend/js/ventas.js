@@ -8,7 +8,9 @@
     const ROLES_PERMITIDOS = ["Cliente", "Empleado", "Administrador"];
 
     let usuarioActual = null;
+    let tablaVentas = null;
     let productosDisponibles = [];
+    let clientesActivosMap = new Map();
     let itemsVentaActual = [];
     let modalDetalleInstancia = null;
     let modalNuevaVentaInstancia = null;
@@ -29,13 +31,13 @@
         return escaparHtmlFallback(valor);
     }
 
-    function mostrarAlerta(mensaje, tipo = "danger") {
+    function mostrarAlerta(mensaje, tipo = "danger", contenedorId = "alertaContenedor") {
         if (typeof window.mostrarAlertaSegura === "function") {
-            window.mostrarAlertaSegura("alertaContenedor", mensaje, tipo);
+            window.mostrarAlertaSegura(contenedorId, mensaje, tipo);
             return;
         }
 
-        const contenedor = document.getElementById("alertaContenedor");
+        const contenedor = document.getElementById(contenedorId) || document.getElementById("alertaContenedor");
         if (!contenedor) {
             return;
         }
@@ -162,7 +164,8 @@
         } else {
             if (navClientes) navClientes.classList.add("d-none");
             if (btnNuevaVenta) btnNuevaVenta.classList.add("d-none");
-            if (titulo) titulo.textContent = "Mis Pedidos / Ventas";
+            if (titulo) titulo.textContent = "Mis compras";
+            document.title = "Mis compras - Northwind";
         }
     }
 
@@ -178,71 +181,85 @@
         return fecha.toLocaleDateString("es-MX");
     }
 
+    function obtenerColumnasVentas(staff) {
+        const columnas = [
+            {
+                title: "Pedido #",
+                data: v => Number(v.orderId ?? v.OrderId ?? 0),
+                render: (valor, type) => {
+                    if (type === "display") return `<span class="fw-semibold">#${valor}</span>`;
+                    if (type === "filter") return `#${valor}`;
+                    return valor;
+                }
+            },
+            {
+                title: "Fecha",
+                data: v => v.orderDate ?? v.OrderDate ?? "",
+                render: (valor, type) => (type === "display" || type === "filter")
+                    ? formatearFecha(valor)
+                    : (valor || "")
+            }
+        ];
+
+        if (staff) {
+            columnas.push({
+                title: "Cliente",
+                data: v => v.customerCompanyName
+                    ? `${v.customerCompanyName} (${v.customerId ?? ""})`
+                    : (v.customerId ?? "—"),
+                render: (valor, type) => type === "display" ? escapeTexto(valor) : valor
+            });
+        }
+
+        columnas.push(
+            {
+                title: "Paquetería",
+                data: v => v.shipperName ?? v.ShipperName ?? "—",
+                render: (valor, type) => type === "display" ? escapeTexto(valor) : valor
+            },
+            {
+                title: "Total",
+                data: v => Number(v.total ?? v.Total ?? 0),
+                className: "text-end",
+                render: (valor, type) => {
+                    if (type === "display") return `<span class="fw-semibold">${formatearMoneda(valor)}</span>`;
+                    if (type === "filter") return formatearMoneda(valor);
+                    return valor;
+                }
+            },
+            {
+                title: "Detalle",
+                data: null,
+                orderable: false,
+                searchable: false,
+                className: "text-end",
+                render: (data, type, row) => {
+                    const id = Number(row.orderId ?? row.OrderId ?? 0);
+                    return `
+                        <button type="button" class="btn btn-sm btn-outline-primary btn-ver-detalle" data-id="${id}" title="Ver detalle">
+                            <i class="bi bi-eye me-1"></i>Ver detalle
+                        </button>
+                    `;
+                }
+            }
+        );
+
+        return columnas;
+    }
+
     function renderizarTablaVentas(ventas) {
-        const tbody = document.getElementById("tablaVentasBody");
-        if (!tbody) return;
+        const staff = esStaff(usuarioActual?.rol);
+        const datos = Array.isArray(ventas) ? ventas : [];
 
-        tbody.innerHTML = "";
-
-        if (!Array.isArray(ventas) || ventas.length === 0) {
-            const tr = document.createElement("tr");
-            const td = document.createElement("td");
-            td.colSpan = 6;
-            td.className = "text-center text-muted py-4";
-            td.textContent = "No hay ventas registradas para mostrar.";
-            tr.appendChild(td);
-            tbody.appendChild(tr);
-            return;
-        }
-
-        for (const v of ventas) {
-            const orderId = v.orderId ?? v.OrderId;
-            const fecha = formatearFecha(v.orderDate ?? v.OrderDate);
-            const clienteTexto = v.customerCompanyName
-                ? `${v.customerCompanyName} (${v.customerId ?? ""})`
-                : (v.customerId ?? "—");
-            const paqueteria = v.shipperName ?? v.ShipperName ?? "—";
-            const total = formatearMoneda(v.total ?? v.Total ?? 0);
-
-            const tr = document.createElement("tr");
-
-            const tdId = document.createElement("td");
-            tdId.className = "fw-semibold";
-            tdId.textContent = `#${orderId}`;
-
-            const tdFecha = document.createElement("td");
-            tdFecha.textContent = fecha;
-
-            const tdCliente = document.createElement("td");
-            tdCliente.textContent = clienteTexto;
-
-            const tdShipper = document.createElement("td");
-            tdShipper.textContent = paqueteria;
-
-            const tdTotal = document.createElement("td");
-            tdTotal.className = "text-end fw-semibold";
-            tdTotal.textContent = total;
-
-            const tdAccion = document.createElement("td");
-            tdAccion.className = "text-end";
-
-            const btnVer = document.createElement("button");
-            btnVer.type = "button";
-            btnVer.className = "btn btn-sm btn-outline-primary";
-            btnVer.textContent = "Ver detalle";
-            btnVer.addEventListener("click", () => abrirDetalleVenta(orderId));
-
-            tdAccion.appendChild(btnVer);
-
-            tr.appendChild(tdId);
-            tr.appendChild(tdFecha);
-            tr.appendChild(tdCliente);
-            tr.appendChild(tdShipper);
-            tr.appendChild(tdTotal);
-            tr.appendChild(tdAccion);
-
-            tbody.appendChild(tr);
-        }
+        tablaVentas = actualizarOCrearDataTable(tablaVentas, "#tablaVentas", {
+            entidad: staff ? "ventas" : "compras",
+            emptyTable: staff
+                ? "No hay ventas registradas para mostrar."
+                : "Aún no has realizado ninguna compra.",
+            order: [[1, "desc"], [0, "desc"]],
+            data: datos,
+            columns: obtenerColumnasVentas(staff)
+        });
     }
 
     async function cargarVentas() {
@@ -291,7 +308,16 @@
                     pedido.shipPostalCode,
                     pedido.shipCountry
                 ].filter(Boolean).join(", ");
-                infoEnvio.textContent = `Destino: ${destino || "—"} | Total: ${formatearMoneda(pedido.total)}`;
+                const paqueteria = pedido.shipperName || "Sin especificar";
+                const resumen = [
+                    `Destino: ${destino || "—"}`,
+                    `Paquetería: ${paqueteria}`,
+                    `Total: ${formatearMoneda(pedido.total)}`
+                ];
+                if (esStaff(usuarioActual?.rol) && pedido.employeeName) {
+                    resumen.push(`Atendió: ${pedido.employeeName}`);
+                }
+                infoEnvio.textContent = resumen.join(" | ");
             }
 
             const tbodyDetalle = document.getElementById("tablaDetalleBody");
@@ -302,7 +328,7 @@
                 const tr = document.createElement("tr");
 
                 const tdProd = document.createElement("td");
-                tdProd.textContent = d.productName ?? `Producto #${d.productId}`;
+                tdProd.textContent = d.productName ?? "Producto no disponible";
 
                 const tdPrecio = document.createElement("td");
                 tdPrecio.className = "text-end";
@@ -345,15 +371,17 @@
 
             if (respClientes.ok && selectCliente) {
                 const clientes = await respClientes.json();
+                clientesActivosMap.clear();
                 selectCliente.innerHTML = '<option value="">Selecciona un cliente activo...</option>';
                 for (const c of clientes) {
                     const activo = Boolean(c.activo ?? c.Activo ?? true);
                     if (!activo) continue;
                     const id = c.customerId ?? c.CustomerId;
-                    const empresa = c.companyName ?? c.CompanyName;
+                    const empresa = String(c.companyName ?? c.CompanyName ?? "").trim();
+                    clientesActivosMap.set(id, c);
                     const opt = document.createElement("option");
                     opt.value = id;
-                    opt.textContent = `${empresa} (${id})`;
+                    opt.textContent = `${empresa || c.contactName || id} (${id})`;
                     selectCliente.appendChild(opt);
                 }
             }
@@ -451,18 +479,18 @@
         const cantidad = Number.parseInt(inputCantidad?.value || "", 10);
 
         if (!Number.isInteger(productId) || productId <= 0) {
-            mostrarAlerta("Selecciona un producto válido.", "warning");
+            mostrarAlerta("Selecciona un producto válido.", "warning", "alertaModalNuevaVenta");
             return;
         }
 
         if (!Number.isInteger(cantidad) || cantidad <= 0) {
-            mostrarAlerta("La cantidad debe ser un número entero mayor a 0.", "warning");
+            mostrarAlerta("La cantidad debe ser un número entero mayor a 0.", "warning", "alertaModalNuevaVenta");
             return;
         }
 
         const prodInfo = productosDisponibles.find(p => (p.productId ?? p.ProductId) === productId);
         if (!prodInfo) {
-            mostrarAlerta("El producto seleccionado no está disponible.", "warning");
+            mostrarAlerta("El producto seleccionado no está disponible.", "warning", "alertaModalNuevaVenta");
             return;
         }
 
@@ -471,7 +499,7 @@
         const cantidadTotal = (existente ? existente.quantity : 0) + cantidad;
 
         if (cantidadTotal > stockMax) {
-            mostrarAlerta(`La cantidad (${cantidadTotal}) supera el stock disponible (${stockMax}).`, "warning");
+            mostrarAlerta(`La cantidad (${cantidadTotal}) supera el stock disponible (${stockMax}).`, "warning", "alertaModalNuevaVenta");
             return;
         }
 
@@ -502,19 +530,27 @@
         const shipCountry = (document.getElementById("shipCountryVenta")?.value || "").trim();
 
         if (!/^[A-Z]{5}$/.test(customerId)) {
-            mostrarAlerta("Debes seleccionar un cliente válido de 5 caracteres.", "warning");
+            mostrarAlerta("Debes seleccionar un cliente válido de 5 caracteres.", "warning", "alertaModalNuevaVenta");
             return;
         }
 
         if (itemsVentaActual.length === 0) {
-            mostrarAlerta("Agrega al menos un producto a la venta.", "warning");
+            mostrarAlerta("Agrega al menos un producto a la venta.", "warning", "alertaModalNuevaVenta");
             return;
         }
 
         if (shipName.length > 40 || shipAddress.length > 60 || shipCity.length > 15 ||
             shipRegion.length > 15 || shipPostalCode.length > 10 || shipCountry.length > 15) {
-            mostrarAlerta("Revisa la longitud máxima de los campos de envío.", "warning");
+            mostrarAlerta("Revisa la longitud máxima de los campos de envío.", "warning", "alertaModalNuevaVenta");
             return;
+        }
+
+        if (typeof window.contieneEmojis === "function" && typeof window.contieneHtmlOPeligro === "function") {
+            const camposEnvio = [shipName, shipAddress, shipCity, shipRegion, shipPostalCode, shipCountry];
+            if (camposEnvio.some(val => window.contieneEmojis(val) || window.contieneHtmlOPeligro(val))) {
+                mostrarAlerta("Los campos de envío contienen caracteres o símbolos no permitidos.", "warning", "alertaModalNuevaVenta");
+                return;
+            }
         }
 
         const payload = {
@@ -542,7 +578,7 @@
 
             if (!resp.ok) {
                 const msg = await leerMensajeError(resp, "No se pudo registrar la venta.");
-                mostrarAlerta(msg, "danger");
+                mostrarAlerta(msg, "danger", "alertaModalNuevaVenta");
                 return;
             }
 
@@ -557,7 +593,7 @@
             mostrarAlerta("Venta registrada correctamente.", "success");
             await Promise.all([cargarVentas(), cargarCatalogoParaVenta()]);
         } catch {
-            mostrarAlerta("Error de conexión al registrar la venta.", "danger");
+            mostrarAlerta("Error de conexión al registrar la venta.", "danger", "alertaModalNuevaVenta");
         }
     }
 
@@ -585,7 +621,32 @@
             modalNuevaVentaInstancia = new window.bootstrap.Modal(ventaEl);
         }
 
+        document.getElementById("btnNuevaVenta")?.addEventListener("click", () => {
+            const alertaModal = document.getElementById("alertaModalNuevaVenta");
+            if (alertaModal) alertaModal.textContent = "";
+        });
         document.getElementById("btnAgregarItemVenta")?.addEventListener("click", agregarItemVenta);
+        document.getElementById("tablaVentas")?.addEventListener("click", event => {
+            const btnDetalle = event.target.closest(".btn-ver-detalle");
+            if (btnDetalle) {
+                const orderId = Number(btnDetalle.dataset.id);
+                if (orderId > 0) abrirDetalleVenta(orderId);
+            }
+        });
+        document.getElementById("selectClienteVenta")?.addEventListener("change", event => {
+            const cliente = clientesActivosMap.get(event.target.value);
+            if (!cliente) return;
+            const asignar = (id, val) => {
+                const el = document.getElementById(id);
+                if (el) el.value = val || "";
+            };
+            asignar("shipNameVenta", cliente.companyName ?? cliente.CompanyName);
+            asignar("shipAddressVenta", cliente.address ?? cliente.Address);
+            asignar("shipCityVenta", cliente.city ?? cliente.City);
+            asignar("shipRegionVenta", cliente.region ?? cliente.Region);
+            asignar("shipPostalCodeVenta", cliente.postalCode ?? cliente.PostalCode);
+            asignar("shipCountryVenta", cliente.country ?? cliente.Country);
+        });
         document.getElementById("formNuevaVenta")?.addEventListener("submit", enviarNuevaVenta);
 
         if (typeof window.inicializarLogout === "function") {

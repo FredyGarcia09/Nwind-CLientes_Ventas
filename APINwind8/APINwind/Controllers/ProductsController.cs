@@ -22,7 +22,7 @@ namespace APINwind.Controllers
             _context = context;
         }
 
-        // GET: api/Products (solo para gestión interna)
+        // Lista completa para administración
         [Authorize(Policy = "loggedIn", Roles = "Empleado,Administrador")]
         [HttpGet]
         public async Task<ActionResult<IEnumerable<ProductoListadoDto>>> GetProducts()
@@ -126,7 +126,7 @@ namespace APINwind.Controllers
                 return BadRequest(new { mensaje = "El identificador del producto no es válido." });
             }
 
-            // Si quien consulta es cliente, se omiten campos internos de inventario y reorden
+            // A los clientes no se les envían campos internos de inventario
             if (!EsPersonalAutorizado())
             {
                 var productoPublico = await ObtenerCatalogoPorIdAsync(id);
@@ -230,7 +230,7 @@ namespace APINwind.Controllers
             return Ok(new { mensaje = "Producto actualizado correctamente." });
         }
 
-        // DELETE: api/Products/5 (baja lógica para no romper pedidos históricos)
+        // Baja lógica para no afectar pedidos ya registrados
         [Authorize(Policy = "loggedIn", Roles = "Empleado,Administrador")]
         [HttpDelete("{id}")]
         public Task<IActionResult> DeleteProduct(int id)
@@ -309,7 +309,7 @@ namespace APINwind.Controllers
             });
         }
 
-        // Valida texto contra XSS/utf8mb3, duplicados, decimales y llaves foráneas antes de guardar
+        // Limpia los textos y valida duplicados, precio y relaciones antes de guardar
         private async Task<(IActionResult? Error, string? NombreLimpio, string? CantidadPorUnidadLimpia)> ValidarYPrepararDatosAsync(
             ProductoGuardarDto dto,
             int? idActual = null)

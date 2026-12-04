@@ -1,8 +1,5 @@
 namespace APINwind.DTOs.Auth
 {
-    /// <summary>
-    /// Información segura de la sesión actual del usuario (sin hashes ni datos internos).
-    /// </summary>
     public class UsuarioActualDto
     {
         public int Id { get; set; }
@@ -10,11 +7,9 @@ namespace APINwind.DTOs.Auth
         public string Email { get; set; } = string.Empty;
         public string Rol { get; set; } = string.Empty;
         public string? CustomerId { get; set; }
+        public bool PerfilCompleto { get; set; } = true;
     }
 
-    /// <summary>
-    /// Respuesta estándar para operaciones de autenticación exitosas.
-    /// </summary>
     public class AuthRespuestaDto
     {
         public string Mensaje { get; set; } = string.Empty;

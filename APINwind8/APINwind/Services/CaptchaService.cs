@@ -10,20 +10,12 @@ using Microsoft.Extensions.Logging;
 
 namespace APINwind.Services
 {
-    /// <summary>
-    /// Contrato para validar tokens de Captcha en el servidor.
-    /// </summary>
     public interface ICaptchaService
     {
-        /// <summary>
-        /// Verifica con el proveedor configurado si el token de Captcha es válido.
-        /// </summary>
         Task<bool> ValidarTokenAsync(string? token, string? remoteIp, CancellationToken cancellationToken = default);
     }
 
-    /// <summary>
-    /// Servicio de validación de Captcha en servidor compatible con Google reCAPTCHA v2 y Turnstile.
-    /// </summary>
+    // Valida tokens de Captcha con Google reCAPTCHA v2 o Cloudflare Turnstile
     public class CaptchaService : ICaptchaService
     {
         private const string ReCaptchaVerifyUrl = "https://www.google.com/recaptcha/api/siteverify";
