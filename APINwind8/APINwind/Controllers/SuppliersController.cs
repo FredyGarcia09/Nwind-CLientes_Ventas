@@ -1,13 +1,15 @@
 ﻿using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using APINwind.Data;
-using APINwind.Models;
+using APINwind.DTOs.Catalogo;
 
 namespace APINwind.Controllers
 {
+    [Authorize(Policy = "loggedIn")]
     [Route("api/[controller]")]
     [ApiController]
     public class SuppliersController : ControllerBase
@@ -21,13 +23,15 @@ namespace APINwind.Controllers
 
         // GET: api/Suppliers
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<object>>> GetSuppliers()
+        public async Task<ActionResult<IEnumerable<SupplierDto>>> GetSuppliers()
         {
             return await _context.Suppliers
-                .Select(s => new
+                .AsNoTracking()
+                .OrderBy(s => s.CompanyName)
+                .Select(s => new SupplierDto
                 {
-                    s.SupplierId,
-                    s.CompanyName
+                    SupplierId = s.SupplierId,
+                    CompanyName = s.CompanyName
                 })
                 .ToListAsync();
         }
