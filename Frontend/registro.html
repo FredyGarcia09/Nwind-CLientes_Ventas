@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Northwind - Crear Cuenta</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet"
+        integrity="sha384-sRIl4kxILFvY47J16cr9ZwB07vP4J8+LH7qKQnuqkuIAvNWLzeN8tE5YBujZqJLB" crossorigin="anonymous">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+    <style>
+        body {
+            background-color: #eef4fb;
+        }
+
+        .registro-card {
+            max-width: 720px;
+            border: 1px solid #dbeafe;
+            border-radius: 12px;
+            box-shadow: 0 8px 24px rgba(30, 58, 138, 0.08);
+        }
+
+        .brand-icon {
+            color: #2563eb;
+        }
+
+        .brand-title {
+            color: #1e3a5f;
+        }
+
+        .section-title {
+            color: #1e3a5f;
+            font-size: 0.95rem;
+            border-bottom: 1px solid #e2e8f0;
+            padding-bottom: 6px;
+        }
+
+        .btn-primary {
+            background-color: #2563eb;
+            border-color: #2563eb;
+        }
+
+        .btn-primary:hover,
+        .btn-primary:focus {
+            background-color: #1d4ed8;
+            border-color: #1d4ed8;
+        }
+    </style>
+</head>
+
+<body class="d-flex align-items-center justify-content-center min-vh-100 p-3 py-4">
+
+    <div class="card registro-card w-100 p-4">
+        <div class="text-center mb-3">
+            <div class="mb-2 brand-icon">
+                <i class="bi bi-person-plus-fill fs-1"></i>
+            </div>
+            <h3 class="fw-bold brand-title mb-1">Registro de Cliente</h3>
+            <p class="text-secondary small mb-0">Crea tu cuenta para consultar el catálogo y realizar compras</p>
+        </div>
+
+        <div id="contenedorAlertas"></div>
+
+        <form id="frmRegistro" class="needs-validation" novalidate>
+            <h6 class="fw-semibold section-title mb-3">Datos de acceso</h6>
+            <div class="row">
+                <div class="col-md-6 mb-3">
+                    <label for="Nombre" class="form-label">Nombre completo *</label>
+                    <input type="text" class="form-control" id="Nombre" name="Nombre" required minlength="3"
+                        maxlength="150" placeholder="Ej. Ana López">
+                    <div class="invalid-feedback">Ingresa un nombre válido que empiece con una letra (no puede iniciar con números ni tener emojis).</div>
+                </div>
+
+                <div class="col-md-6 mb-3">
+                    <label for="Email" class="form-label">Correo electrónico *</label>
+                    <input type="email" class="form-control" id="Email" name="Email" required minlength="6"
+                        maxlength="100" autocomplete="email" placeholder="correo@ejemplo.com">
+                    <div class="invalid-feedback">Ingresa un correo electrónico válido, por ejemplo: nombre@correo.com (entre 6 y 100 caracteres, sin espacios ni acentos).</div>
+                </div>
+            </div>
+
+            <div class="row">
+                <div class="col-md-6 mb-3">
+                    <label for="Password" class="form-label">Contraseña *</label>
+                    <input type="password" class="form-control" id="Password" name="Password" required minlength="8"
+                        maxlength="100" autocomplete="new-password" placeholder="Mínimo 8 caracteres">
+                    <div class="form-text">Mínimo 8 caracteres, al menos 1 mayúscula, 1 minúscula y 1 número.</div>
+                    <div class="invalid-feedback">La contraseña debe tener al menos 8 caracteres, incluyendo una letra mayúscula, una minúscula y un número.</div>
+                </div>
+
+                <div class="col-md-6 mb-3">
+                    <label for="ConfirmPassword" class="form-label">Confirmar contraseña *</label>
+                    <input type="password" class="form-control" id="ConfirmPassword" name="ConfirmPassword" required
+                        minlength="8" maxlength="100" autocomplete="new-password" placeholder="Repite tu contraseña">
+                    <div class="invalid-feedback">Las contraseñas no coinciden. Escribe exactamente la misma contraseña.</div>
+                </div>
+            </div>
+
+            <h6 class="fw-semibold section-title mt-2 mb-3">Datos comerciales / envío</h6>
+            <div class="row">
+                <div class="col-md-6 mb-3">
+                    <label for="CompanyName" class="form-label">Empresa o razón comercial *</label>
+                    <input type="text" class="form-control" id="CompanyName" name="CompanyName" required minlength="2"
+                        maxlength="40" placeholder="Ej. Abarrotes El Sol">
+                    <div class="invalid-feedback">Ingresa el nombre de la empresa (debe incluir al menos una letra; no puede contener solo números).</div>
+                </div>
+
+                <div class="col-md-6 mb-3">
+                    <label for="Phone" class="form-label">Teléfono (10 dígitos) *</label>
+                    <input type="text" class="form-control" id="Phone" name="Phone" required minlength="10"
+                        maxlength="10" inputmode="numeric" pattern="\d{10}" placeholder="Ej. 4451234567">
+                    <div class="invalid-feedback">El teléfono debe tener exactamente 10 números, sin espacios ni letras (ejemplo: 4151234567).</div>
+                </div>
+            </div>
+
+            <div class="row">
+                <div class="col-md-6 mb-3">
+                    <label for="ContactName" class="form-label">Nombre de contacto</label>
+                    <input type="text" class="form-control" id="ContactName" name="ContactName" maxlength="30"
+                        placeholder="Opcional (máx. 30 caracteres)">
+                    <div class="invalid-feedback">Ingresa un nombre válido que empiece con una letra (no puede iniciar con números ni tener emojis).</div>
+                </div>
+
+                <div class="col-md-6 mb-3">
+                    <label for="ContactTitle" class="form-label">Cargo</label>
+                    <input type="text" class="form-control" id="ContactTitle" name="ContactTitle" maxlength="30"
+                        placeholder="Ej. Compras (máx. 30 caracteres)">
+                    <div class="invalid-feedback">Ingresa un texto válido que empiece con una letra (por ejemplo: Gerente de Ventas o Lic.).</div>
+                </div>
+            </div>
+
+            <div class="row">
+                <div class="col-md-8 mb-3">
+                    <label for="Address" class="form-label">Dirección</label>
+                    <input type="text" class="form-control" id="Address" name="Address" maxlength="60"
+                        placeholder="Calle y número (máx. 60 caracteres)">
+                    <div class="invalid-feedback">Ingresa una dirección válida con el nombre de la calle y, si agregas #, escribe solo números después (ejemplo: Av. Hidalgo #120).</div>
+                </div>
+
+                <div class="col-md-4 mb-3">
+                    <label for="PostalCode" class="form-label">Código postal</label>
+                    <input type="text" class="form-control" id="PostalCode" name="PostalCode" maxlength="10"
+                        placeholder="5 a 10 caracteres">
+                    <div class="invalid-feedback">Ingresa un código postal válido de 5 a 10 caracteres que incluya al menos un número (ejemplo: 37700).</div>
+                </div>
+            </div>
+
+            <div class="row">
+                <div class="col-md-4 mb-3">
+                    <label for="City" class="form-label">Ciudad</label>
+                    <input type="text" class="form-control" id="City" name="City" maxlength="15"
+                        placeholder="Máx. 15">
+                    <div class="invalid-feedback">Ingresa un nombre válido usando solo letras, espacios o puntos, sin números (ejemplo: San Miguel).</div>
+                </div>
+
+                <div class="col-md-4 mb-3">
+                    <label for="Region" class="form-label">Estado / Región</label>
+                    <input type="text" class="form-control" id="Region" name="Region" maxlength="15"
+                        placeholder="Máx. 15">
+                    <div class="invalid-feedback">Ingresa un nombre válido usando solo letras, espacios o puntos, sin números (ejemplo: San Miguel).</div>
+                </div>
+
+                <div class="col-md-4 mb-3">
+                    <label for="Country" class="form-label">País</label>
+                    <input type="text" class="form-control" id="Country" name="Country" maxlength="15"
+                        placeholder="Máx. 15">
+                    <div class="invalid-feedback">Ingresa un nombre válido usando solo letras, espacios o puntos, sin números (ejemplo: San Miguel).</div>
+                </div>
+            </div>
+
+            <div class="mb-3 d-flex justify-content-center">
+                <div id="captchaContainer"></div>
+            </div>
+
+            <button type="submit" id="btnRegistro" class="btn btn-primary w-100 fw-medium mb-3">
+                Crear cuenta
+            </button>
+        </form>
+
+        <div class="text-center small text-secondary">
+            ¿Ya tienes una cuenta?
+            <a href="login.html" class="text-decoration-none fw-medium">Inicia sesión aquí</a>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/js/bootstrap.bundle.min.js"
+        integrity="sha384-FKyoEForCGlyvwx9Hj09JcYn3nv7wiPVlz7YYwJrWVcXK/BmnVDxM+D2scQbITxI"
+        crossorigin="anonymous"></script>
+    <script src="js/config.js"></script>
+    <script src="js/auth.js"></script>
+    <script src="js/registro.js"></script>
+    <script src="https://www.google.com/recaptcha/api.js?onload=onRecaptchaApiLoad&render=explicit" async defer></script>
+</body>
+
+</html>
