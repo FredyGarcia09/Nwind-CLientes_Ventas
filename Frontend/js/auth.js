@@ -54,3 +54,47 @@ function inicializarLogout() {
         });
     }
 }
+
+// Obtiene el usuario autenticado actual y su rol desde /api/Auth/me
+async function obtenerUsuarioActual() {
+    try {
+        const respuesta = await fetch(`${API_BASE_URL}/api/Auth/me`, {
+            method: 'GET',
+            credentials: 'include'
+        });
+
+        if (respuesta.status === 401) {
+            window.location.href = 'login.html';
+            return null;
+        }
+
+        if (!respuesta.ok) {
+            throw new Error(`HTTP ${respuesta.status}`);
+        }
+
+        return await respuesta.json();
+    } catch (error) {
+        console.error('Error al consultar usuario actual:', error);
+        window.location.href = 'login.html';
+        return null;
+    }
+}
+
+// Protege páginas por URL validando sesión activa y rol permitido
+async function verificarAccesoPorRol(rolesPermitidos = []) {
+    const usuario = await obtenerUsuarioActual();
+    if (!usuario) {
+        return null;
+    }
+
+    const rol = usuario?.rol ?? usuario?.role ?? usuario?.Rol;
+    if (Array.isArray(rolesPermitidos) && rolesPermitidos.length > 0 && !rolesPermitidos.includes(rol)) {
+        window.location.href = 'catalogo.html';
+        return null;
+    }
+
+    return { ...usuario, rol };
+}
+
+window.obtenerUsuarioActual = obtenerUsuarioActual;
+window.verificarAccesoPorRol = verificarAccesoPorRol;

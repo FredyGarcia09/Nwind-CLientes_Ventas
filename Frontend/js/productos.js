@@ -11,15 +11,27 @@ function mostrarAlerta(mensaje, tipo = 'success') {
     const contenedor = document.getElementById('contenedorAlertas');
     if (!contenedor) return;
 
-    contenedor.innerHTML = `
-        <div class="alert alert-${tipo} alert-dismissible fade show shadow-sm" role="alert">
-            ${mensaje}
-            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-        </div>
-    `;
+    contenedor.innerHTML = '';
+
+    const alerta = document.createElement('div');
+    alerta.className = `alert alert-${tipo} alert-dismissible fade show shadow-sm`;
+    alerta.setAttribute('role', 'alert');
+
+    const texto = document.createElement('span');
+    texto.textContent = String(mensaje ?? '');
+
+    const btnCerrar = document.createElement('button');
+    btnCerrar.type = 'button';
+    btnCerrar.className = 'btn-close';
+    btnCerrar.setAttribute('data-bs-dismiss', 'alert');
+    btnCerrar.setAttribute('aria-label', 'Close');
+
+    alerta.appendChild(texto);
+    alerta.appendChild(btnCerrar);
+    contenedor.appendChild(alerta);
+
     setTimeout(() => {
-        const alerta = contenedor.querySelector('.alert');
-        if (alerta) {
+        if (alerta.isConnected) {
             const bsAlert = bootstrap.Alert.getOrCreateInstance(alerta);
             bsAlert.close();
         }
@@ -70,6 +82,9 @@ function cargarCategorias(callback) {
         })
         .catch(error => {
             console.error('Error al cargar las categorías:', error);
+            if (typeof callback === 'function') {
+                callback();
+            }
         });
 }
 
@@ -106,6 +121,9 @@ function cargarProveedores(callback) {
         })
         .catch(error => {
             console.error('Error al cargar los proveedores:', error);
+            if (typeof callback === 'function') {
+                callback();
+            }
         });
 }
 
@@ -186,7 +204,7 @@ async function cargarProductos() {
                                     <button type="button" class="btn btn-outline-primary" onclick="abrirModalEditar(${row.productId})" title="Editar">
                                         <i class="bi bi-pencil-square"></i>
                                     </button>
-                                    <button type="button" class="btn btn-outline-danger" onclick="abrirModalEliminar(${row.productId}, '${escapeHtml(row.productName)}')" title="Eliminar">
+                                    <button type="button" class="btn btn-outline-danger" onclick="abrirModalEliminar(${row.productId}, ${escapeHtml(JSON.stringify(row.productName ?? ''))})" title="Eliminar">
                                         <i class="bi bi-trash"></i>
                                     </button>
                                 </div>
@@ -385,8 +403,13 @@ if (btnConfirmarEliminar) {
                 mostrarAlerta('Producto eliminado correctamente.', 'success');
                 cargarProductos();
             } else if (xhr.status === 400) {
-                const errorData = JSON.parse(xhr.responseText || '{}');
-                mostrarAlerta(errorData.message || 'No se puede eliminar el producto.', 'warning');
+                let errorData = {};
+                try {
+                    errorData = JSON.parse(xhr.responseText || '{}');
+                } catch {
+                    errorData = {};
+                }
+                mostrarAlerta(errorData.message || errorData.mensaje || 'No se puede eliminar el producto.', 'warning');
             } else {
                 mostrarAlerta('Error al eliminar el producto.', 'danger');
             }

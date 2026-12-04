@@ -106,7 +106,7 @@
 
             <div class="collapse navbar-collapse" id="navbarContenido">
                 <ul class="navbar-nav me-auto mb-2 mb-lg-0 ms-lg-3">
-                    <li class="nav-item">
+                    <li class="nav-item" id="navProductosItem">
                         <a class="nav-link" href="index.html">
                             <i class="bi bi-table me-1"></i>Productos
                         </a>
@@ -116,10 +116,25 @@
                             <i class="bi bi-grid me-1"></i>Catálogo
                         </a>
                     </li>
+                    <li class="nav-item" id="navClientesItem">
+                        <a class="nav-link" href="clientes.html">
+                            <i class="bi bi-people me-1"></i>Clientes
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="ventas.html">
+                            <i class="bi bi-receipt me-1"></i>Ventas
+                        </a>
+                    </li>
                 </ul>
 
-                <div class="d-flex align-items-center">
-                    <div id="usuarioInfo" class="user-badge text-light me-2 d-none">
+                <div class="d-flex align-items-center gap-2">
+                    <button type="button" id="btnAbrirCarrito" class="btn btn-warning btn-sm fw-semibold"
+                        data-bs-toggle="modal" data-bs-target="#modalCarrito">
+                        <i class="bi bi-cart3 me-1"></i>
+                        Carrito (<span id="contadorCarrito">0</span>)
+                    </button>
+                    <div id="usuarioInfo" class="user-badge text-light d-none">
                         <i class="bi bi-person-circle me-1"></i>
                         <span id="usuarioNombre"></span>
                     </div>
@@ -142,8 +157,10 @@
         <form id="frmBusqueda" class="row g-2 mb-4">
             <div class="col">
                 <div class="input-group">
-                    <input type="text" id="txtFiltro" class="form-control" placeholder="Buscar por nombre, categoría o proveedor...">
-                    <button type="button" id="btnLimpiarFiltro" class="btn btn-outline-secondary d-none" title="Limpiar búsqueda">
+                    <input type="text" id="txtFiltro" class="form-control" maxlength="80"
+                        placeholder="Buscar por nombre, categoría o proveedor...">
+                    <button type="button" id="btnLimpiarFiltro" class="btn btn-outline-secondary d-none"
+                        title="Limpiar búsqueda">
                         <i class="bi bi-x-lg"></i>
                     </button>
                 </div>
@@ -151,7 +168,8 @@
             <div class="col-auto">
                 <button type="submit" id="btnBuscar" class="btn btn-primary px-3" title="Buscar">
                     <i id="iconoBuscar" class="bi bi-search"></i>
-                    <span id="spinnerBuscar" class="spinner-border spinner-border-sm d-none" role="status" aria-hidden="true"></span>
+                    <span id="spinnerBuscar" class="spinner-border spinner-border-sm d-none" role="status"
+                        aria-hidden="true"></span>
                 </button>
             </div>
         </form>
@@ -179,6 +197,84 @@
                 <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cerrar</button>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal de carrito / compra -->
+    <div class="modal fade" id="modalCarrito" tabindex="-1" aria-labelledby="modalCarritoTitulo" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-centered">
+            <div class="modal-content">
+                <form id="formCompraCarrito" novalidate>
+                    <div class="modal-header modal-header-azul">
+                        <h5 class="modal-title" id="modalCarritoTitulo">Carrito de compras</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div class="table-responsive mb-3">
+                            <table class="table table-sm table-bordered align-middle mb-0">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th>Producto</th>
+                                        <th class="text-end">Precio Ref.</th>
+                                        <th class="text-end" style="width: 120px;">Cantidad</th>
+                                        <th class="text-end">Subtotal Ref.</th>
+                                        <th class="text-end">Quitar</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="tablaCarritoBody">
+                                    <tr>
+                                        <td colspan="5" class="text-center text-muted py-3">Tu carrito está vacío.</td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+
+                        <div class="d-flex justify-content-between align-items-center mb-3">
+                            <span class="text-secondary small">Nota: el precio final y el stock se validan en el servidor.</span>
+                            <strong class="fs-6">Subtotal referencial: <span id="subtotalCarrito">$0.00</span></strong>
+                        </div>
+
+                        <div id="bloqueClienteVenta" class="mb-3 d-none">
+                            <label for="selectClienteCarrito" class="form-label">Cliente Activo*</label>
+                            <select id="selectClienteCarrito" class="form-select">
+                                <option value="">Selecciona un cliente activo...</option>
+                            </select>
+                        </div>
+
+                        <div class="row g-2">
+                            <div class="col-md-6">
+                                <label for="shipNameCarrito" class="form-label">Destinatario (ShipName)</label>
+                                <input type="text" id="shipNameCarrito" class="form-control form-control-sm" maxlength="40">
+                            </div>
+                            <div class="col-md-6">
+                                <label for="shipAddressCarrito" class="form-label">Dirección de envío</label>
+                                <input type="text" id="shipAddressCarrito" class="form-control form-control-sm" maxlength="60">
+                            </div>
+                            <div class="col-md-3">
+                                <label for="shipCityCarrito" class="form-label">Ciudad</label>
+                                <input type="text" id="shipCityCarrito" class="form-control form-control-sm" maxlength="15">
+                            </div>
+                            <div class="col-md-3">
+                                <label for="shipRegionCarrito" class="form-label">Región</label>
+                                <input type="text" id="shipRegionCarrito" class="form-control form-control-sm" maxlength="15">
+                            </div>
+                            <div class="col-md-3">
+                                <label for="shipPostalCodeCarrito" class="form-label">C.P.</label>
+                                <input type="text" id="shipPostalCodeCarrito" class="form-control form-control-sm" maxlength="10">
+                            </div>
+                            <div class="col-md-3">
+                                <label for="shipCountryCarrito" class="form-label">País</label>
+                                <input type="text" id="shipCountryCarrito" class="form-control form-control-sm" maxlength="15">
+                            </div>
+                        </div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" id="btnVaciarCarrito" class="btn btn-outline-danger btn-sm">Vaciar</button>
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Seguir viendo</button>
+                        <button type="submit" id="btnConfirmarCompra" class="btn btn-primary">Confirmar compra</button>
+                    </div>
+                </form>
             </div>
         </div>
     </div>

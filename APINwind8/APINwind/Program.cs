@@ -2,6 +2,7 @@
 using APINwind.Data;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Google;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Claims;
 
@@ -12,6 +13,21 @@ builder.Services.AddDbContext<ContextoBD>(options =>
     ServerVersion.AutoDetect(builder.Configuration.GetConnectionString("ConexionNwind"))));
 
 builder.Services.AddControllers();
+
+// Unifica los errores de validación de DTOs al formato { "mensaje": "..." }
+builder.Services.Configure<ApiBehaviorOptions>(options =>
+{
+    options.InvalidModelStateResponseFactory = context =>
+    {
+        var primerError = context.ModelState.Values
+            .SelectMany(v => v.Errors)
+            .Select(e => e.ErrorMessage)
+            .FirstOrDefault(m => !string.IsNullOrWhiteSpace(m))
+            ?? "Datos de solicitud inválidos.";
+
+        return new BadRequestObjectResult(new { mensaje = primerError });
+    };
+});
 
 // Autenticación con cookie de sesión y Google OAuth
 builder.Services.AddAuthentication("cookie")
@@ -83,6 +99,42 @@ builder.Services.AddAuthentication("cookie")
                             Nombre = nombre ?? "Usuario de Google"
                         });
                         await dbContext.SaveChangesAsync();
+                    }
+                }
+
+                // Asegura que el usuario autenticado tenga un claim de rol para los endpoints con autorización por rol
+                if (context.Principal?.Identity is ClaimsIdentity identity)
+                {
+                    var tieneRol = identity.HasClaim(c =>
+                        c.Type == ClaimTypes.Role ||
+                        c.Type == "role" ||
+                        c.Type == "Rol");
+
+                    if (!tieneRol)
+                    {
+                        var rolConfigurado = !string.IsNullOrWhiteSpace(email)
+                            ? builder.Configuration[$"Authentication:Roles:{email}"]
+                            : null;
+                        var rolFinal = !string.IsNullOrWhiteSpace(rolConfigurado)
+                            ? rolConfigurado
+                            : (builder.Configuration["Authentication:DefaultRole"] ?? "Administrador");
+
+                        identity.AddClaim(new Claim(ClaimTypes.Role, rolFinal));
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(email))
+                    {
+                        var customerIdConfig = builder.Configuration[$"Authentication:CustomerIds:{email}"];
+                        if (!string.IsNullOrWhiteSpace(customerIdConfig) && !identity.HasClaim(c => c.Type == "CustomerId"))
+                        {
+                            identity.AddClaim(new Claim("CustomerId", customerIdConfig.Trim().ToUpperInvariant()));
+                        }
+
+                        var employeeIdConfig = builder.Configuration[$"Authentication:EmployeeIds:{email}"];
+                        if (!string.IsNullOrWhiteSpace(employeeIdConfig) && !identity.HasClaim(c => c.Type == "EmployeeId"))
+                        {
+                            identity.AddClaim(new Claim("EmployeeId", employeeIdConfig.Trim()));
+                        }
                     }
                 }
             }

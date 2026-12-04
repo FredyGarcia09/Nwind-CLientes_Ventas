@@ -81,6 +81,12 @@ public partial class ContextoBD : DbContext
             entity.Property(e => e.Phone).HasMaxLength(24);
             entity.Property(e => e.PostalCode).HasMaxLength(10);
             entity.Property(e => e.Region).HasMaxLength(15);
+            entity.Property(e => e.Activo)
+                .HasDefaultValueSql("'1'")
+                .HasColumnName("Activo");
+            entity.Property(e => e.FechaBaja)
+                .HasColumnType("datetime")
+                .HasColumnName("FechaBaja");
         });
 
         modelBuilder.Entity<Employee>(entity =>
