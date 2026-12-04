@@ -1,7 +1,8 @@
+using System.Threading.Tasks;
+using APINwind.Models;
+using APINwind.Services;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc;
-using System.Security.Claims;
-using System.Threading.Tasks;
 
 namespace APINwind.Controllers
 {
@@ -9,75 +10,93 @@ namespace APINwind.Controllers
     [ApiController]
     public class GoogleOAuthController : ControllerBase
     {
-        // Inicia el flujo de login con Google y redirige al frontend
+        private readonly FrontendOriginOptions _frontendOrigins;
+        private readonly UsuarioCuentaService _cuentaService;
+
+        public GoogleOAuthController(
+            FrontendOriginOptions frontendOrigins,
+            UsuarioCuentaService cuentaService)
+        {
+            _frontendOrigins = frontendOrigins;
+            _cuentaService = cuentaService;
+        }
+
+        // Inicia el flujo de login con Google validando returnUrl contra orígenes permitidos
         [HttpGet("google")]
         public IActionResult GoogleLogin([FromQuery] string? returnUrl)
         {
-
-            if (string.IsNullOrWhiteSpace(returnUrl))
-                returnUrl = "http://localhost:5500/";
+            var destinoSeguro = _frontendOrigins.ValidarReturnUrl(returnUrl)
+                ?? _frontendOrigins.DefaultLoginUrl;
 
             var properties = new AuthenticationProperties
             {
-                RedirectUri = returnUrl
+                RedirectUri = destinoSeguro
             };
 
             return Challenge(properties, "Google");
         }
 
-        // Verifica si la sesión sigue activa y devuelve los datos del usuario
+        // Verifica si la sesión sigue activa y devuelve los datos seguros del usuario
         [HttpGet("response")]
-        public IActionResult GoogleResponse()
+        public async Task<IActionResult> GoogleResponse()
         {
-            var nombre = User.FindFirst(ClaimTypes.Name)?.Value;
-            var email = User.FindFirst(ClaimTypes.Email)?.Value;
-
-            if (string.IsNullOrEmpty(email))
+            var (usuario, errorResult) = await ObtenerUsuarioActivoOErrorAsync();
+            if (errorResult != null)
             {
-                return Unauthorized(new
-                {
-                    mensaje = "Aun no se inicia sesión con Google"
-                });
+                return errorResult;
             }
 
-            return Ok(new
-            {
-                nombre,
-                email
-            });
+            return Ok(UsuarioCuentaService.MapearUsuarioActual(usuario!));
         }
 
         // Devuelve el nombre del usuario autenticado
         [HttpGet("usuario")]
         [HttpGet("nombre")]
-        public IActionResult ObtenerNombreUsuario()
+        public async Task<IActionResult> ObtenerNombreUsuario()
         {
-            var nombre = User.FindFirst(ClaimTypes.Name)?.Value;
-
-            if (string.IsNullOrEmpty(nombre))
+            var (usuario, errorResult) = await ObtenerUsuarioActivoOErrorAsync();
+            if (errorResult != null)
             {
-                return Unauthorized(new
-                {
-                    mensaje = "Aun no se inicia sesión con Google"
-                });
+                return errorResult;
             }
 
             return Ok(new
             {
-                nombre
+                nombre = usuario!.Nombre
             });
         }
 
-        // Cierra la sesión actual y elimina la cookie
+        // Cierra la sesión actual, elimina la cookie y valida returnUrl contra orígenes permitidos
         [HttpGet("logout")]
         public async Task<IActionResult> Logout([FromQuery] string? returnUrl)
         {
             await HttpContext.SignOutAsync("cookie");
 
-            if (string.IsNullOrWhiteSpace(returnUrl))
-                returnUrl = "http://localhost:5500/login.html";
+            var destinoSeguro = _frontendOrigins.ValidarReturnUrl(returnUrl)
+                ?? _frontendOrigins.DefaultLoginUrl;
 
-            return Redirect(returnUrl);
+            return Redirect(destinoSeguro);
+        }
+
+        private async Task<(Usuario? Usuario, IActionResult? ErrorResult)> ObtenerUsuarioActivoOErrorAsync()
+        {
+            var usuario = await _cuentaService.ObtenerUsuarioDesdeClaimsAsync(User);
+            if (usuario == null)
+            {
+                return (null, Unauthorized(new
+                {
+                    mensaje = "Aun no se inicia sesión con Google"
+                }));
+            }
+
+            var errorEstado = await _cuentaService.ValidarEstadoActivoAsync(usuario);
+            if (errorEstado != null)
+            {
+                await HttpContext.SignOutAsync("cookie");
+                return (null, StatusCode(403, new { mensaje = errorEstado }));
+            }
+
+            return (usuario, null);
         }
     }
 }

@@ -81,6 +81,8 @@ public partial class ContextoBD : DbContext
             entity.Property(e => e.Phone).HasMaxLength(24);
             entity.Property(e => e.PostalCode).HasMaxLength(10);
             entity.Property(e => e.Region).HasMaxLength(15);
+            entity.Property(e => e.Activo).HasDefaultValue(true);
+            entity.Property(e => e.FechaBaja).HasColumnType("datetime");
         });
 
         modelBuilder.Entity<Employee>(entity =>
@@ -280,6 +282,48 @@ public partial class ContextoBD : DbContext
             entity.Property(e => e.Phone).HasMaxLength(24);
             entity.Property(e => e.PostalCode).HasMaxLength(10);
             entity.Property(e => e.Region).HasMaxLength(15);
+        });
+
+        modelBuilder.Entity<Usuario>(entity =>
+        {
+            entity.ToTable("Usuarios");
+
+            entity.HasKey(e => e.Id);
+
+            entity.HasIndex(e => e.Email)
+                .IsUnique();
+
+            entity.HasIndex(e => e.CustomerId);
+
+            entity.Property(e => e.Email)
+                .IsRequired()
+                .HasMaxLength(255);
+
+            entity.Property(e => e.Nombre)
+                .IsRequired()
+                .HasMaxLength(150);
+
+            entity.Property(e => e.Rol)
+                .IsRequired()
+                .HasMaxLength(20)
+                .HasDefaultValue("Cliente");
+
+            entity.Property(e => e.PasswordHash)
+                .HasMaxLength(255);
+
+            entity.Property(e => e.Activo)
+                .HasDefaultValue(true);
+
+            entity.Property(e => e.IntentosFallidos)
+                .HasDefaultValue(0);
+
+            entity.Property(e => e.CustomerId)
+                .HasMaxLength(5);
+
+            entity.HasOne(d => d.Employee)
+                .WithMany()
+                .HasForeignKey(d => d.EmployeeId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
 
         OnModelCreatingPartial(modelBuilder);

@@ -22,6 +22,7 @@ bld/
 .env
 .env.*
 appsettings.Local.json
+APINwind8/APINwind/appsettings.json
 
 # Node / Frontend
 node_modules/
