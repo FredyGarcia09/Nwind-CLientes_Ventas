@@ -1,7 +1,6 @@
 ﻿using APINwind.Data;
-using APINwind.Models;
+using APINwind.DTOs.Catalogo;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Collections.Generic;
@@ -24,14 +23,15 @@ namespace APINwind.Controllers
 
         // GET: api/Categories
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<object>>> GetCategories()
+        public async Task<ActionResult<IEnumerable<CategoryDto>>> GetCategories()
         {
             return await _context.Categories
-                .Select(c => new
+                .AsNoTracking()
+                .OrderBy(c => c.CategoryName)
+                .Select(c => new CategoryDto
                 {
-                    c.CategoryId,
-                    c.CategoryName,
-                    c.Description
+                    CategoryId = c.CategoryId,
+                    CategoryName = c.CategoryName
                 })
                 .ToListAsync();
         }
