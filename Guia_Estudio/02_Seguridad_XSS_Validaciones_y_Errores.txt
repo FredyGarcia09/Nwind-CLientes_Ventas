@@ -1,0 +1,655 @@
+================================================================================
+GUÍA DE ESTUDIO 02: SEGURIDAD, VALIDACIONES (REGEX), ANTI-XSS Y MANEJO DE ERRORES
+Proyecto: Tienda Northwind (APINwind + Frontend)
+================================================================================
+
+PROPÓSITO DE ESTE DOCUMENTO:
+Explica exactamente cada capa de validación, defensa contra Cross-Site Scripting (XSS),
+defensa contra Clickjacking / MIME sniffing, protección contra emojis (utf8mb3),
+traductor global de excepciones (MySQL -> mensajes seguros) y el modelo de autorización
+con `[Authorize]` y políticas de ASP.NET Core. Incluye TODOS los bloques de código exactos.
+
+================================================================================
+1. EXPRESIONES REGULARES COMPARTIDAS (BACKEND <-> FRONTEND)
+================================================================================
+
+El proyecto implementa DOBLE VALIDACIÓN idéntica: las mismas 10 reglas Regex existen
+en C# (`APINwind8/APINwind/Utils/ValidationPatterns.cs`) y en JavaScript (`Frontend/js/auth.js`).
+¿Por qué doble validación?
+- Frontend: experiencia de usuario inmediata sin esperar al servidor.
+- Backend: seguridad real; cualquier atacante puede saltarse el frontend con Postman/curl.
+
+Archivo: APINwind8/APINwind/Utils/ValidationPatterns.cs (Líneas 1-26 COMPLETO)
+```csharp
+namespace APINwind.Utils
+{
+    // Expresiones regulares compartidas con el frontend
+    public static class ValidationPatterns
+    {
+        public const string ContrasenaSegura = @"^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$";
+
+        public const string EmailCompleto = @"^[a-zA-Z0-9._-]{3,64}@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,10}$";
+
+        public const string NombrePersona = @"^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9\s'’-]*$";
+
+        public const string EmpresaComercial = @"^(?=.*[A-Za-zÁÉÍÓÚÜÑáéíóúüñ])[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9\s&.,'’/#()-]+$";
+
+        public const string CargoPuesto = @"^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9\s.,/-]*$";
+
+        public const string Telefono10Digitos = @"^\d{10}$";
+
+        public const string Extension = @"^\d{1,4}$";
+
+        public const string Direccion = @"^(?=.*[A-Za-zÁÉÍÓÚÜÑáéíóúüñ])[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9\s.,/-]+(?:\s*#\s*\d+)?$";
+
+        public const string CodigoPostal = @"^(?=.*\d)[A-Za-z0-9\s-]{5,10}$";
+
+        public const string UbicacionSinNumeros = @"^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ\s.-]*$";
+    }
+}
+```
+
+Espejo exacto en JavaScript (`Frontend/js/auth.js`, Líneas 4-20):
+```javascript
+const PATRONES_VALIDACION = {
+    contrasena: /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$/,
+    email: /^[a-zA-Z0-9._-]{3,64}@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,10}$/,
+    nombrePersona: /^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9\s'’-]*$/,
+    empresaComercial: /^(?=.*[A-Za-zÁÉÍÓÚÜÑáéíóúüñ])[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9\s&.,'’/#()-]+$/,
+    cargoPuesto: /^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9\s.,/-]*$/,
+    telefono10Digitos: /^\d{10}$/,
+    extension: /^\d{1,4}$/,
+    direccion: /^(?=.*[A-Za-zÁÉÍÓÚÜÑáéíóúüñ])[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9\s.,/-]+(?:\s*#\s*\d+)?$/,
+    codigoPostal: /^(?=.*\d)[A-Za-z0-9\s-]{5,10}$/,
+    ubicacionSinNumeros: /^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ\s.-]*$/
+};
+
+const PATRON_EMOJIS = /[\p{Extended_Pictographic}\u{1F000}-\u{1FAFF}]/u;
+```
+
+DESGLOSE SÍMBOLO POR SÍMBOLO DE CADA REGEX:
+1. `ContrasenaSegura`: `^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$`
+   - `(?=.*[a-z])`: Lookahead positivo -> exige al menos 1 minúscula.
+   - `(?=.*[A-Z])`: Exige al menos 1 mayúscula.
+   - `(?=.*\d)`: Exige al menos 1 dígito.
+   - `.{8,}`: Mínimo 8 caracteres de longitud (permite símbolos especiales válidos).
+2. `EmailCompleto`: `^[a-zA-Z0-9._-]{3,64}@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,10}$`
+   - Parte local 3 a 64 caracteres sin espacios ni acentos; `@`; dominio con al menos un punto y TLD de 2 a 10 letras.
+3. `NombrePersona`: Exige que el PRIMER carácter sea una letra (con acentos/ñ/ü), seguido de letras, dígitos, espacios, apóstrofe o guion. Impide nombres que inicien con número o símbolos XSS como `<`.
+4. `EmpresaComercial`: `^(?=.*[A-Za-zÁÉÍÓÚÜÑáéíóúüñ])...`
+   - Lookahead garantiza al menos una letra (impide empresas tipo `"12345"`), pero sí permite que empiece con número (ej. `"7 Eleven"`, `"3M S.A."`) y admite `& . , ' ’ / # ( ) -`.
+5. `Direccion`: Permite empezar con letra o número (ej. `"5 de Mayo #120"`), exige al menos una letra, y permite un bloque opcional al final `(?:\s*#\s*\d+)?` de forma que si se escribe `#` solo puedan seguir dígitos (evita inyecciones o basura después de `#`).
+6. `CodigoPostal`: `^(?=.*\d)[A-Za-z0-9\s-]{5,10}$` -> De 5 a 10 caracteres alfanuméricos, exigiendo al menos un dígito (soporta CPs de México/EE.UU./Reino Unido/Canadá sin aceptar texto puro).
+7. `UbicacionSinNumeros`: Ciudad, Región/Estado y País empiezan con letra y prohíben dígitos (`0-9`).
+8. `Telefono10Digitos`: Exactamente 10 dígitos numéricos (`\d{10}`).
+
+Nota donde se aplican estas constantes en el backend:
+- `DTOs/Auth/RegisterClienteDto.cs` (Líneas 8-105)
+- `DTOs/Users/CrearEmpleadoDto.cs` (Líneas 9-109) y `CrearAdministradorDto.cs` (que hereda de `CrearEmpleadoDto`)
+Nota de variación en `DTOs/Customers/CustomerDtos.cs` (L23-114) y `DTOs/Orders/OrderDtos.cs` (L17-52):
+- Estos dos archivos no usan los Regex de persona/teléfono estricto de registro para mantener compatibilidad con registros históricos heredados de Northwind (teléfonos internacionales como `(171) 555-7788`, claves `CustomerId` de 5 letras, etc.), pero SÍ aplican `[Required]`, `[StringLength]` acorde a la BD y `[SinHtmlXss]` en cada campo de texto.
+
+
+================================================================================
+2. DEFENSA CONTRA XSS Y SANITIZACIÓN EN BACKEND
+================================================================================
+
+El proyecto tiene DOS clases `SanitizerHelper` (en namespaces distintos) más
+`ValidacionCatalogoHelper` y dos `ValidationAttribute` personalizados:
+
+2.1 APINwind/Utils/SanitizerHelper.cs (Líneas 1-111 COMPLETO)
+--------------------------------------------------------------------------------
+```csharp
+using System;
+using System.ComponentModel.DataAnnotations;
+using System.Globalization;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace APINwind.Utils
+{
+    // Utilidades para limpiar textos y detectar HTML o emojis
+    public static class SanitizerHelper
+    {
+        private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(200);
+
+        private static readonly Regex EsquemaPeligrosoRegex = new(
+            @"\b(javascript|vbscript)\s*:|data\s*:\s*text/html",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled,
+            RegexTimeout);
+
+        private static readonly Regex EventoHtmlRegex = new(
+            @"\bon[a-z]+\s*=",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled,
+            RegexTimeout);
+
+        public static string LimpiarTexto(string? texto)
+        {
+            if (string.IsNullOrWhiteSpace(texto))
+                return string.Empty;
+
+            var sinControl = new string(texto.Where(c => !char.IsControl(c)).ToArray());
+            return sinControl.Trim();
+        }
+
+        public static string? LimpiarTextoOpcional(string? texto)
+        {
+            var limpio = LimpiarTexto(texto);
+            return string.IsNullOrEmpty(limpio) ? null : limpio;
+        }
+
+        public static bool ContieneHtmlOPeligroXss(string? texto)
+        {
+            if (string.IsNullOrEmpty(texto))
+                return false;
+
+            if (texto.IndexOf('<') >= 0 || texto.IndexOf('>') >= 0)
+                return true;
+
+            return EsquemaPeligrosoRegex.IsMatch(texto) || EventoHtmlRegex.IsMatch(texto);
+        }
+
+        // Detecta emojis usando rangos Unicode no soportados por utf8mb3
+        public static bool ContieneEmojis(string? texto)
+        {
+            if (string.IsNullOrEmpty(texto))
+                return false;
+
+            foreach (var ch in texto)
+            {
+                if (char.IsSurrogate(ch))
+                    return true;
+
+                if (char.GetUnicodeCategory(ch) == UnicodeCategory.OtherSymbol)
+                    return true;
+            }
+
+            return false;
+        }
+    }
+
+    // Atributo para bloquear HTML, scripts o emojis en los DTOs
+    [AttributeUsage(AttributeTargets.Property | AttributeTargets.Field, AllowMultiple = false)]
+    public sealed class SinHtmlXssAttribute : ValidationAttribute
+    {
+        public SinHtmlXssAttribute()
+            : base("No se permiten emojis ni símbolos especiales en este campo.")
+        {
+        }
+
+        protected override ValidationResult? IsValid(object? value, ValidationContext validationContext)
+        {
+            if (value is string texto)
+            {
+                if (SanitizerHelper.ContieneEmojis(texto) || SanitizerHelper.ContieneHtmlOPeligroXss(texto))
+                {
+                    return new ValidationResult(FormatErrorMessage(validationContext.DisplayName));
+                }
+            }
+
+            return ValidationResult.Success;
+        }
+    }
+
+    // Bloquea emojis en contraseñas sin prohibir símbolos válidos
+    [AttributeUsage(AttributeTargets.Property | AttributeTargets.Field, AllowMultiple = false)]
+    public sealed class SinEmojisAttribute : ValidationAttribute
+    {
+        public SinEmojisAttribute()
+            : base("No se permiten emojis ni símbolos especiales en este campo.")
+        {
+        }
+
+        protected override ValidationResult? IsValid(object? value, ValidationContext validationContext)
+        {
+            if (value is string texto && SanitizerHelper.ContieneEmojis(texto))
+            {
+                return new ValidationResult(FormatErrorMessage(validationContext.DisplayName));
+            }
+
+            return ValidationResult.Success;
+        }
+    }
+}
+```
+DETALLES TÉCNICOS IMPORTANTES PARA DEFENDER ANTE LA MAESTRA:
+1. `RegexTimeout = TimeSpan.FromMilliseconds(200)`: Previene ataques **ReDoS** (Regular Expression Denial of Service) si alguien enviara cadenas patológicas gigantes.
+2. ¿Qué detecta `ContieneHtmlOPeligroXss`?
+   - Cualquier `<` o `>` (etiquetas `<script>`, `<img ...>`, `<svg>`, etc.).
+   - Esquemas peligrosos: `javascript:`, `vbscript:`, `data:text/html` (ej. en atributos `href`/`src`).
+   - Manejadores de eventos inline HTML: `\bon[a-z]+\s*=` (ej. `onload=`, `onerror=`, `onclick=`, `onmouseover=`).
+3. ¿Por qué existe `[SinEmojis]` separado de `[SinHtmlXss]`?
+   Porque una contraseña SÍ puede contener `<` o `>` como carácter válido de seguridad (se guarda hasheada con PBKDF2 y nunca se renderiza como HTML), mientras que un nombre o dirección NO debe aceptarlos. Ninguno de los dos acepta emojis ni pares sustitutos Unicode (`char.IsSurrogate` / `UnicodeCategory.OtherSymbol`).
+4. ¿Qué hace `LimpiarTexto`? Elimina caracteres invisibles de control (`char.IsControl(c)` como `\0`, `\r`, `\n`, `\t`, caracteres de control ASCII) y recorta espacios (`Trim()`). `LimpiarTextoOpcional` devuelve `null` si queda vacío, evitando guardar strings vacíos donde la BD espera `NULL`.
+
+2.2 APINwind/Helpers/SanitizerHelper.cs (Líneas 1-29 COMPLETO)
+--------------------------------------------------------------------------------
+Usado por `CustomersController` y `OrdersController`:
+```csharp
+using APINwind.Utils;
+using UtilsSanitizer = APINwind.Utils.SanitizerHelper;
+
+namespace APINwind.Helpers;
+
+// Limpia entradas de texto y lanza error si incluyen HTML o emojis
+public static class SanitizerHelper
+{
+    public static string? LimpiarTexto(string? texto)
+    {
+        var limpio = UtilsSanitizer.LimpiarTextoOpcional(texto);
+        if (limpio is null)
+        {
+            return null;
+        }
+
+        if (UtilsSanitizer.ContieneHtmlOPeligroXss(limpio))
+        {
+            throw new ReglaNegocioException("Se detectaron caracteres o etiquetas HTML no permitidas.");
+        }
+
+        if (UtilsSanitizer.ContieneEmojis(limpio))
+        {
+            throw new ReglaNegocioException("No se permiten emojis ni símbolos no soportados en este campo.");
+        }
+
+        return limpio;
+    }
+}
+```
+Fíjate en la arquitectura: aunque un controlador recibiera un texto que burlara el ModelState, `Helpers.SanitizerHelper.LimpiarTexto` vuelve a verificar HTML/emojis al sanitizar y lanza `ReglaNegocioException` (que `ExceptionMiddleware` convierte limpiamente en `400 Bad Request` con JSON `{ "mensaje": "..." }`).
+
+2.3 DTOs/Catalogo/ValidacionCatalogoHelper.cs (Líneas 1-84)
+--------------------------------------------------------------------------------
+Usado por `ProductsController` para el catálogo y buscador (`LimpiarFiltro` recorta `filtro` máximo a 60 chars, elimina `<` y `>`, y rechaza emojis; `TryLimpiarTexto` valida obligatoriedad, min/max, caracteres de control, HTML y emojis). (Ver Guía 05 para el bloque completo).
+
+
+================================================================================
+3. DEFENSA CONTRA XSS EN EL FRONTEND (BLOQUES LITERALES Y UBICACIONES)
+================================================================================
+
+El proyecto previene XSS en las 4 formas principales en el navegador:
+
+MECANISMO 1: Función `escapeHtml()` antes de interpolar en template literals HTML
+--------------------------------------------------------------------------------
+Ubicación principal: `Frontend/js/auth.js` (Líneas 24-32)
+```javascript
+function escapeHtml(texto) {
+    if (texto === null || texto === undefined) return '';
+    return String(texto)
+        .replace(/&/g, '&amp;')
+        .replace(/'/g, '&#39;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
+```
+DÓNDE SE REPITE:
+- `Frontend/js/productos.js` (L47-55): define copia local `escapeHtml` (usada en `columns` de DataTables L241, L246, L251).
+- `Frontend/js/catalogo.js` (L37-45): define copia local `escapeHtml` (usada al armar tarjetas L530, L533 y el modal de detalle L649, L653, L662, L666, L670, L678).
+- `Frontend/js/clientes.js` (L15-29): define `escaparHtmlFallback` + `escapeTexto` que delega a `window.escapeHtml` (usada en DataTables L231-275).
+- `Frontend/js/ventas.js` (L18-32): define `escaparHtmlFallback` + `escapeTexto` (usada en DataTables L210, L218).
+- `Frontend/js/usuarios.js` (L265, 270, 277, 284): llama directamente `escapeHtml(...)` heredado de `auth.js`.
+¿Por qué se escapa `&`, `'`, `"`, `<`, `>` en ese orden?
+`&` SIEMPRE va primero; si fuera después, convertiría `&lt;` en `&amp;lt;`. Escapar `"` y `'` protege atributos HTML (ej. `data-id="..."`), y `<`/`>` impide abrir etiquetas `<script>` o `<img onerror=...>`.
+
+MECANISMO 2: Construcción programática del DOM con `.textContent` y `createElement`
+--------------------------------------------------------------------------------
+En lugar de concatenar strings con `innerHTML`, se crean nodos HTML con `document.createElement` y se asignan textos provenientes del servidor o usuario con `.textContent` (el navegador jamás interpreta `.textContent` como código HTML/JS).
+
+Ejemplo literal en `Frontend/js/auth.js` (`mostrarAlertaSegura`, Líneas 47-83):
+```javascript
+// Muestra una alerta usando textContent
+function mostrarAlertaSegura(contenedorId, mensaje, tipo = 'danger', autoCerrarMs = 0) {
+    const contenedor = document.getElementById(contenedorId)
+        || document.getElementById('contenedorAlertas')
+        || document.getElementById('alertaContenedor');
+    if (!contenedor) return;
+
+    const tiposPermitidos = ['primary', 'secondary', 'success', 'danger', 'warning', 'info', 'light', 'dark'];
+    const tipoSeguro = tiposPermitidos.includes(tipo) ? tipo : 'danger';
+
+    contenedor.textContent = '';
+
+    const alerta = document.createElement('div');
+    alerta.className = `alert alert-${tipoSeguro} alert-dismissible fade show shadow-sm`;
+    alerta.setAttribute('role', 'alert');
+
+    const spanMensaje = document.createElement('span');
+    spanMensaje.textContent = mensaje ? String(mensaje) : 'Ocurrió un error inesperado.';
+
+    const botonCerrar = document.createElement('button');
+    botonCerrar.type = 'button';
+    botonCerrar.className = 'btn-close';
+    botonCerrar.setAttribute('data-bs-dismiss', 'alert');
+    botonCerrar.setAttribute('aria-label', 'Cerrar');
+
+    alerta.appendChild(spanMensaje);
+    alerta.appendChild(botonCerrar);
+    contenedor.appendChild(alerta);
+    ...
+```
+Nota que hasta `tipo` se valida contra una lista blanca `tiposPermitidos` para evitar inyección de clases arbitrarias.
+Patrones idénticos con `.textContent` / `createElement` se usan en:
+- `Frontend/js/auth.js`: `actualizarBarraUsuario` (L255, L265), `aplicarMenuPorRol` (L168-207), `mostrarBannerPerfilIncompleto` (L231-246).
+- `Frontend/js/productos.js`: `mostrarAlerta` (L16-45) y `abrirModalCambioEstado` (L524-533, usando `document.createElement('strong')` + `.textContent = producto.productName`).
+- `Frontend/js/catalogo.js`: `mostrarAlerta` (L47-69), `renderizarCarritoModal` (L240-326), `verDetalleProducto` (`titulo.textContent = ...`, L618).
+- `Frontend/js/clientes.js`: `mostrarAlerta` (L31-60) y `cargarClientes`/`<option>` (`opt.textContent = ...`).
+- `Frontend/js/ventas.js`: `mostrarAlerta` (L34-63), `abrirDetalleVenta` (`tbodyDetalle` fila por fila con `createElement('td')` + `.textContent`, L327-350), `renderizarItemsVenta` (L440-471).
+- `Frontend/js/usuarios.js`: `abrirModalEstado` (L488-490 `textoEl.textContent = ...`).
+- `Frontend/js/perfil.js`: `pintarResumenCuenta` (L127-130 usando `.textContent`).
+
+MECANISMO 3: Delegación de eventos + `data-*` en lugar de handlers inline (`onclick="..."`)
+--------------------------------------------------------------------------------
+NUNCA se genera `onclick="editarProducto('${nombre}')"` (vector clásico de XSS cuando un string contiene comillas).
+En su lugar, DataTables o las tarjetas solo imprimen un atributo seguro `data-id="${id}"` y el JavaScript escucha clics en el contenedor padre usando `.closest(...)`:
+
+Ejemplo en `Frontend/js/productos.js` (Líneas 294-301 y 542-558):
+```javascript
+// Dentro del render de DataTables:
+return `
+    <div class="btn-group btn-group-sm" role="group">
+        <button type="button" class="btn btn-outline-primary btn-editar-producto" data-id="${id}" title="Editar">
+            <i class="bi bi-pencil-square"></i>
+        </button>
+        ${botonEstado}
+    </div>
+`;
+
+// Delegación de eventos para editar y cambiar estado
+if (tablaElement) {
+    tablaElement.addEventListener('click', (event) => {
+        const btnEditar = event.target.closest('.btn-editar-producto');
+        if (btnEditar) {
+            const id = Number(btnEditar.dataset.id);
+            if (id > 0) abrirModalEditar(id);
+            return;
+        }
+
+        const btnEstado = event.target.closest('.btn-estado-producto');
+        if (btnEstado) {
+            const id = Number(btnEstado.dataset.id);
+            const producto = mapaProductos.get(id);
+            if (producto) abrirModalCambioEstado(producto);
+        }
+    });
+}
+```
+DÓNDE SE REPITE EL MISMO PATRÓN:
+- `Frontend/js/catalogo.js` (L537-542 + L721-732: `catalogoProductos.addEventListener('click', ...closest('button[data-accion]'))`).
+- `Frontend/js/clientes.js` (L278-290 + L470-487: `#tablaClientes` + `.btn-editar-cliente` / `.btn-estado-cliente`).
+- `Frontend/js/ventas.js` (L239 + L629-635: `#tablaVentas` + `.btn-ver-detalle`).
+- `Frontend/js/usuarios.js` (L311 + L563-568: `#tablaUsuarios` + `.btn-estado-usuario`).
+
+MECANISMO 4: Cabeceras HTTP de seguridad (Backend e IIS Frontend)
+--------------------------------------------------------------------------------
+En `APINwind8/APINwind/Middleware/ExceptionMiddleware.cs` (Líneas 85-90):
+```csharp
+private static void AplicarCabecerasSeguridad(HttpResponse response)
+{
+    response.Headers["X-Frame-Options"] = "DENY";
+    response.Headers["Content-Security-Policy"] = "frame-ancestors 'none'";
+    response.Headers["X-Content-Type-Options"] = "nosniff";
+}
+```
+Y en `Frontend/web.config` (Líneas 1-13):
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <system.webServer>
+    <httpProtocol>
+      <customHeaders>
+        <add name="X-Frame-Options" value="DENY" />
+        <add name="Content-Security-Policy" value="frame-ancestors 'none'" />
+        <add name="X-Content-Type-Options" value="nosniff" />
+        <add name="Referrer-Policy" value="strict-origin-when-cross-origin" />
+      </customHeaders>
+    </httpProtocol>
+  </system.webServer>
+</configuration>
+```
+Qué hace cada cabecera:
+- `X-Frame-Options: DENY` y `Content-Security-Policy: frame-ancestors 'none'`: Impiden que otro sitio web cargue nuestra app o API dentro de un `<iframe>` (previene ataques de **Clickjacking**).
+- `X-Content-Type-Options: nosniff`: Impide que el navegador adivine el MIME type y ejecute un archivo de texto/datos como si fuera `<script>` JS.
+- `Referrer-Policy: strict-origin-when-cross-origin`: En peticiones a otro origen solo envía el origen (`https://tiendanorthwind.lol`), nunca rutas ni query strings sensibles.
+
+MECANISMO 5: Prevención de inyección en tiempo real del Frontend (`auth.js`)
+--------------------------------------------------------------------------------
+Archivo: `Frontend/js/auth.js` (Líneas 34-44):
+```javascript
+function contieneEmojis(texto) {
+    if (!texto) return false;
+    return PATRON_EMOJIS.test(String(texto));
+}
+
+function contieneHtmlOPeligro(texto) {
+    if (!texto) return false;
+    const str = String(texto);
+    if (str.includes('<') || str.includes('>')) return true;
+    return /\b(javascript|vbscript)\s*:|data\s*:\s*text\/html|\bon[a-z]+\s*=/i.test(str);
+}
+```
+Esta función se ejecuta automáticamente en `evaluarReglaCampo(regla)` (L460-466) usada en `login.js`, `registro.js`, `perfil.js`, `usuarios.js`, y manualmente antes de enviar formularios en `catalogo.js` (L431), `clientes.js` (L192), `ventas.js` (L550) y `productos.js` (`textoTieneContenidoPeligroso` L362-368).
+
+
+================================================================================
+4. MIDDLEWARE GLOBAL DE EXCEPCIONES Y TRADUCCIÓN DE ERRORES
+================================================================================
+
+4.1 ExceptionMiddleware.cs (APINwind8/APINwind/Middleware/ExceptionMiddleware.cs, L1-92)
+--------------------------------------------------------------------------------
+```csharp
+using System;
+using System.Threading.Tasks;
+using APINwind.Utils;
+using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using MySqlConnector;
+
+namespace APINwind.Middleware
+{
+    // Centraliza cabeceras de seguridad y traduce excepciones a respuestas JSON seguras
+    public class ExceptionMiddleware
+    {
+        private readonly RequestDelegate _next;
+        private readonly ILogger<ExceptionMiddleware> _logger;
+
+        public ExceptionMiddleware(RequestDelegate next, ILogger<ExceptionMiddleware> logger)
+        {
+            _next = next;
+            _logger = logger;
+        }
+
+        public async Task InvokeAsync(HttpContext context)
+        {
+            AplicarCabecerasSeguridad(context.Response);
+
+            try
+            {
+                await _next(context);
+            }
+            catch (Exception ex)
+            {
+                await ManejarExcepcionAsync(context, ex);
+            }
+        }
+
+        private async Task ManejarExcepcionAsync(HttpContext context, Exception ex)
+        {
+            var (statusCode, mensaje) = ex switch
+            {
+                ReglaNegocioException reglaEx => (reglaEx.StatusCode, reglaEx.Message),
+                BadHttpRequestException => (StatusCodes.Status400BadRequest, MensajesError.DatosInvalidos),
+                DbUpdateConcurrencyException => (StatusCodes.Status409Conflict, MensajesError.ConflictoConcurrencia),
+                DbUpdateException dbEx => TraducirErrorBaseDatos(dbEx),
+                _ => (StatusCodes.Status500InternalServerError, MensajesError.ErrorInterno)
+            };
+
+            if (ex is ReglaNegocioException or BadHttpRequestException)
+            {
+                _logger.LogWarning("Solicitud rechazada en {Method} {Path}: {Message}", context.Request.Method, context.Request.Path, ex.Message);
+            }
+            else
+            {
+                _logger.LogError(ex, "Error interno en {Method} {Path}", context.Request.Method, context.Request.Path);
+            }
+
+            if (context.Response.HasStarted)
+            {
+                return;
+            }
+
+            AplicarCabecerasSeguridad(context.Response);
+            context.Response.StatusCode = statusCode;
+            context.Response.ContentType = "application/json; charset=utf-8";
+            await context.Response.WriteAsJsonAsync(new { mensaje });
+        }
+
+        // Convierte códigos de MySQL en mensajes amigables sin mencionar tablas ni columnas
+        private static (int StatusCode, string Mensaje) TraducirErrorBaseDatos(DbUpdateException ex)
+        {
+            if (ex.InnerException is MySqlException mysqlEx)
+            {
+                return mysqlEx.Number switch
+                {
+                    1062 => (StatusCodes.Status409Conflict, MensajesError.RegistroDuplicado),
+                    1451 or 1452 => (StatusCodes.Status409Conflict, MensajesError.RegistroConRelaciones),
+                    1406 => (StatusCodes.Status400BadRequest, MensajesError.LongitudExcedida),
+                    _ => (StatusCodes.Status500InternalServerError, MensajesError.ErrorAlGuardar)
+                };
+            }
+
+            return (StatusCodes.Status500InternalServerError, MensajesError.ErrorAlGuardar);
+        }
+
+        private static void AplicarCabecerasSeguridad(HttpResponse response)
+        {
+            response.Headers["X-Frame-Options"] = "DENY";
+            response.Headers["Content-Security-Policy"] = "frame-ancestors 'none'";
+            response.Headers["X-Content-Type-Options"] = "nosniff";
+        }
+    }
+}
+```
+
+4.2 MensajesError.cs y ReglaNegocioException.cs (APINwind8/APINwind/Utils/)
+--------------------------------------------------------------------------------
+`ReglaNegocioException.cs` (L1-17):
+```csharp
+public class ReglaNegocioException : Exception
+{
+    public int StatusCode { get; }
+
+    public ReglaNegocioException(string mensaje, int statusCode = StatusCodes.Status400BadRequest)
+        : base(mensaje)
+    {
+        StatusCode = statusCode;
+    }
+}
+```
+`MensajesError.cs` (L1-33):
+```csharp
+public static class MensajesError
+{
+    public const string DatosInvalidos = "La solicitud contiene datos inválidos o un formato incorrecto.";
+    public const string ErrorInterno = "Ocurrió un error interno al procesar la solicitud.";
+    public const string NoAutenticado = "Debes iniciar sesión para continuar.";
+    public const string SinPermisos = "No tienes permisos para realizar esta acción.";
+    public const string RegistroDuplicado = "Ya existe un registro con los mismos datos.";
+    public const string RegistroConRelaciones = "No se puede completar la operación porque el registro está relacionado con otros datos.";
+    public const string ConflictoConcurrencia = "El registro cambió mientras lo editabas. Recarga e intenta de nuevo.";
+    public const string LongitudExcedida = "Uno de los datos supera la longitud máxima permitida.";
+    public const string ErrorAlGuardar = "No se pudo guardar la información en este momento.";
+
+    // Detecta mensajes automáticos en inglés de ASP.NET o del lector JSON
+    public static bool EsMensajeTecnicoFramework(string? mensaje)
+    {
+        if (string.IsNullOrWhiteSpace(mensaje))
+            return true;
+
+        return mensaje.StartsWith("The ", StringComparison.Ordinal) ||
+               mensaje.StartsWith("A non-empty", StringComparison.OrdinalIgnoreCase) ||
+               mensaje.Contains("JSON", StringComparison.OrdinalIgnoreCase) ||
+               mensaje.Contains("is not valid", StringComparison.OrdinalIgnoreCase) ||
+               mensaje.Contains("could not", StringComparison.OrdinalIgnoreCase) ||
+               mensaje.Contains("field is required", StringComparison.OrdinalIgnoreCase) ||
+               mensaje.Contains("was not in a correct format", StringComparison.OrdinalIgnoreCase);
+    }
+}
+```
+¿POR QUÉ ES CRÍTICO ESTO EN SEGURIDAD?
+Sin `ExceptionMiddleware`, un error de MySQL o de ASP.NET Core filtraría al atacante nombres de tablas (`Usuarios`, `orders`), columnas, stack traces de C#, versiones de librerías o errores de conversión JSON. Con `ExceptionMiddleware`:
+- El detalle real del error solo se registra internamente con `_logger.LogError(ex, ...)`.
+- Al cliente únicamente le llega `{ "mensaje": "..." }` en español y sin pistas internas:
+  * Código MySQL `1062` (Duplicate entry) -> HTTP 409 Conflict (`RegistroDuplicado`).
+  * Códigos `1451` / `1452` (Foreign key violation) -> HTTP 409 Conflict (`RegistroConRelaciones`).
+  * Código `1406` (Data too long) -> HTTP 400 Bad Request (`LongitudExcedida`).
+
+
+================================================================================
+5. CABECERA / ATRIBUTO [AUTHORIZE], POLÍTICAS Y MAPA DE PERMISOS
+================================================================================
+
+NOTA SOBRE EL NOMBRE "CABECERA DE AUTHORIZE":
+En el proyecto, el control de acceso NO viaja como un JWT manual en `Authorization: Bearer ...`,
+sino que el navegador envía la cookie segura `NWindAPI.auth` (cifrada con Data Protection de ASP.NET Core)
+gracias a `credentials: 'include'` (en `fetch`) o `withCredentials = true` (en `XMLHttpRequest`).
+En el backend, el atributo C# `[Authorize]` (a nivel de clase o de acción) exige que la petición haya sido
+autenticada bajo el esquema `"cookie"` y cumpla la política o roles indicados. Si falla:
+- Sin sesión válida -> `OnRedirectToLogin` detecta ruta `/api` o `/auth` y responde **401 Unauthorized** `{ mensaje: "Debes iniciar sesión para continuar." }`.
+- Cuenta desactivada en BD durante `OnValidatePrincipal` -> rechaza la cookie, hace `SignOutAsync("cookie")` y `OnRedirectToLogin` responde **403 Forbidden** `{ mensaje: errorEstado }`.
+- Rol insuficiente para esa política/rol -> `OnRedirectToAccessDenied` responde **403 Forbidden** `{ mensaje: "No tienes permisos para realizar esta acción." }`.
+
+POLÍTICAS DEFINIDAS EN `Program.cs` (Líneas 192-220):
+1. `"loggedIn"`: `RequireAuthenticatedUser()` bajo esquema `"cookie"` (cualquier rol autenticado y activo).
+2. `"SoloAdmin"`: esquema `"cookie"`, autenticado, `RequireRole("Administrador")`.
+3. `"EmpleadoOAdmin"`: esquema `"cookie"`, autenticado, `RequireRole("Empleado", "Administrador")`.
+4. `"Cliente"`: esquema `"cookie"`, autenticado, `RequireRole("Cliente")`.
+
+MATRIZ EXACTA DE `[Authorize]` EN CADA CONTROLADOR:
+- `AuthController`:
+  * `POST /api/Auth/register` -> Público (protegido por Google reCAPTCHA).
+  * `POST /api/Auth/login` -> Público (protegido por Google reCAPTCHA + bloqueo 3 intentos).
+  * `GET /api/Auth/me` -> `[Authorize(Policy = "loggedIn")]`.
+  * `POST /api/Auth/logout` -> Público (ejecuta `SignOutAsync("cookie")`).
+- `GoogleOAuthController`:
+  * `GET /auth/GoogleOAuth/google` -> Público (exige `captchaToken` + valida `returnUrl` con `FrontendOriginOptions`).
+  * `GET /auth/GoogleOAuth/response`, `/usuario`, `/nombre` -> Verifican manualmente vía `ObtenerUsuarioActivoOErrorAsync()` sobre `User` (401 si no hay cookie, 403 si desactivado).
+  * `GET /auth/GoogleOAuth/logout` -> Público (cierra cookie y redirige a URL validada).
+- `UsersController`:
+  * Clase completa: `[Authorize(Policy = "SoloAdmin")]` -> TODAS sus acciones solo las puede usar `Administrador`.
+- `CustomersController`:
+  * Clase base: `[Authorize]` (usa el default scheme `"cookie"` porque es el único esquema de `AddAuthentication("cookie")`).
+  * `GET /api/Customers`, `POST /api/Customers`, `PATCH {id}/baja`, `PATCH {id}/reactivar`, `DELETE {id}` -> `[Authorize(Roles = "Empleado,Administrador")]`.
+  * `GET /api/Customers/{id}` y `PUT /api/Customers/{id}` -> Permiten `Cliente` (solo su propio `CustomerId` del claim — anti-IDOR) o `Empleado`/`Administrador` (cualquiera).
+- `OrdersController`:
+  * Clase base: `[Authorize]`.
+  * `GET /api/Orders`, `GET /api/Orders/{id}`, `POST /api/Orders` -> Lógica interna por rol: `Cliente` solo ve/crea pedidos de su `CustomerId` del claim; `Empleado`/`Administrador` ven todos y pueden registrar venta a cualquier cliente activo.
+  * `GET /api/Shippers` -> Cualquier usuario autenticado (`[Authorize]` de clase).
+  * `DELETE /api/Orders/{id}` -> Devuelve `405 Method Not Allowed`.
+- `ProductsController`:
+  * Clase base: `[Authorize(Policy = "loggedIn")]`.
+  * `GET /api/Products/paginados`, `GET /api/Products/catalogo/{id}`, `GET /api/Products/{id}` -> Cualquier rol autenticado (`GetProduct/{id}` oculta `UnitsOnOrder` y `ReorderLevel` a Clientes).
+  * `GET /api/Products`, `POST`, `PUT`, `DELETE`, `PATCH descontinuar`, `PATCH reactivar` -> `[Authorize(Policy = "loggedIn", Roles = "Empleado,Administrador")]`.
+- `CategoriesController` y `SuppliersController`:
+  * Clase base: `[Authorize(Policy = "loggedIn")]`.
+
+
+================================================================================
+6. PREGUNTAS "A LA YUGULAR" DE ESTA SECCIÓN (Y CÓMO RESPONDERLAS)
+================================================================================
+
+P1: "¿Si ya tengo `[SinHtmlXss]` en el DTO, por qué además tienen `Helpers.SanitizerHelper.LimpiarTexto` y `escapeHtml` en JavaScript?"
+R: "Por principio de defensa en profundidad: `[SinHtmlXss]` valida la entrada en el DataAnnotation antes de entrar al método; `SanitizerHelper.LimpiarTexto` elimina caracteres de control y recorta espacios antes de persistir en BD (y en `Helpers/SanitizerHelper.cs` vuelve a verificar HTML/emojis por si un DTO como el histórico de Northwind o un código nuevo no llevara atributo); y en el frontend `escapeHtml` más `.textContent` garantizan neutralización de salida incluso si en la base de datos heredada existiera un dato sucio previo."
+
+P2: "¿Por qué en `auth.js` usaron `textContent` en lugar de `innerHTML` en las alertas y mensajes de error?"
+R: "Porque muchos mensajes incluyen texto ingresado por el usuario o devuelto por el servidor (ej. nombre de usuario, nombre de empresa duplicada). Si usáramos `innerHTML`, un `<img src=x onerror=alert(1)>` se ejecutaría como JavaScript en el DOM. `spanMensaje.textContent = mensaje` fuerza al navegador a tratar todo como texto plano literal."
+
+P3: "¿Qué diferencia hay entre `[Authorize(Policy = "loggedIn")]` en `ProductsController` y `[Authorize]` en `CustomersController`?"
+R: "En `Program.cs` línea 64 declaramos `"cookie"` como esquema por defecto (`AddAuthentication("cookie")`). `[Authorize]` sin parámetros exige usuario autenticado bajo el esquema por defecto, que es exactamente `"cookie"`. `Policy = "loggedIn"` en línea 194 hace lo mismo de forma explícita (`AddAuthenticationSchemes("cookie").RequireAuthenticatedUser()`). Lo importante es que ambos validan contra la cookie cifrada y disparan `OnValidatePrincipal`."
+
+P4: "¿Qué pasa si intento mandar `❤️` en el nombre de un producto o en la empresa de un cliente?"
+R: "Primero el navegador lo bloquea en `auth.js` (`PATRON_EMOJIS`) o `productos.js` (`textoTieneContenidoPeligroso`). Si alguien manda la petición directa con Postman, `SanitizerHelper.ContieneEmojis` en el backend detecta pares sustitutos (`char.IsSurrogate`) o símbolos `UnicodeCategory.OtherSymbol` y devuelve HTTP 400. Eso protege a las tablas de Northwind porque su collation `utf8mb3_general_ci` rechazaría caracteres de 4 bytes."
+
+P5: "¿Por qué en `ProductsController.js` la delegación de eventos busca `event.target.closest('.btn-editar-producto')`?"
+R: "Porque dentro del `<button>` hay un icono `<i class="bi bi-pencil-square">`. Si el usuario hace clic justo encima del icono, `event.target` es el `<i>` y no el `<button>`. `.closest('.btn-editar-producto')` sube por el árbol DOM hasta encontrar el botón que contiene `data-id`."

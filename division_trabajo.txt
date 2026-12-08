@@ -1,0 +1,415 @@
+================================================================================
+DIVISION DE TRABAJO - PROYECTO FINAL NORTHWIND (3 PERSONAS)
+================================================================================
+
+Proyecto actual:
+- Backend:  APINwind8/APINwind/   (ASP.NET Core 8, EF Core, MySQL)
+- Frontend: Frontend/             (HTML, Bootstrap 5, JavaScript)
+
+Nota sobre el Frontend:
+El proyecto ya tiene base en HTML + Bootstrap 5 + JS puro. Pueden seguir sobre
+esa base o cambiarla si todos dominan la tecnologia nueva al momento de la
+revision, pero respetando estos mismos modulos y reglas.
+
+
+--------------------------------------------------------------------------------
+ACUERDOS PARA TRABAJAR EN PARALELO (DIA 1)
+--------------------------------------------------------------------------------
+1. Cada quien trabaja en su propia rama de Git (por ejemplo: auth-seguridad,
+   clientes-ventas, productos-deploy) y se integra a main con Pull Requests.
+2. El primer dia acuerdan:
+   - Nombres exactos de roles: "Administrador", "Empleado", "Cliente".
+   - Formato unico de respuestas de error en la API: { "mensaje": "..." }.
+   - La migracion inicial de BD (campos nuevos en Usuarios y baja logica en
+     Customers) para que los 3 trabajen con las mismas tablas desde el inicio.
+
+
+================================================================================
+PERSONA 1: AUTENTICACION, ROLES, USUARIOS/EMPLEADOS Y SEGURIDAD BASE
+================================================================================
+
+REGLAS QUE DEBES APLICAR EN TODO TU MODULO (LEER ANTES DE PROGRAMAR):
+- Validacion doble (Frontend y Backend): Todo formulario (login, registro,
+  alta de empleados/admins) debe validar en HTML/JS y repetir exactamente las
+  mismas validaciones en los DTOs del servidor. Aunque alguien quite
+  atributos HTML (required, maxlength, disabled) desde DevTools o mande JSON
+  alterado por consola, el backend debe rechazarlo con 400 y mensaje claro.
+- Autorizacion en API y por URL: Ningun endpoint de administracion queda abierto.
+  En Frontend, nunca guardes ni confies en el rol dentro de localStorage o
+  sessionStorage; consulta siempre la sesion real al backend antes de mostrar
+  la vista o habilitar acciones.
+- Cero datos de mas (DTOs): Nunca devuelvas entidades completas de EF Core,
+  PasswordHash, tokens internos ni fotos binarias (Photo de Employees).
+- Mensajes adecuados y sin fugas: Devuelve mensajes claros para el usuario en
+  formato { "mensaje": "..." }. Nunca devuelvas stack traces ni errores SQL.
+- Sanitizacion XSS: Limpia/valida cadenas de entrada antes de guardar en BD y
+  en Frontend usa textContent o escapeHtml en alertas, tablas y textos.
+- Reglas de negocio de tu modulo:
+  * Nadie puede registrarse por su cuenta como Empleado o Administrador; el
+    registro autonomo solo crea cuentas con rol "Cliente".
+  * Solo un "Administrador" puede dar de alta Empleados y otros Administradores.
+  * Al dar de alta un Empleado o un Administrador, debe quedar registrado
+    tanto en Usuarios como en la tabla Employees (variando únicamente el Rol:
+    "Empleado" o "Administrador"; ojo con los limites reales de la BD:
+    FirstName max 10 caracteres y LastName max 20 caracteres).
+  * Al registrar un Cliente autonomo, debe crearse/vincularse su fila en
+    Customers generando un CustomerId unico de 5 caracteres en mayusculas
+    (en Northwind CustomerID es varchar(5), NO es autoincremental).
+  * No permitir correos duplicados en Usuarios.
+  * No permitir borrado fisico de usuarios ni empleados (en BD Orders tiene
+    ON DELETE CASCADE hacia Employees y Customers; un borrado fisico borraria
+    pedidos historicos). Usar baja logica (Activo = false).
+  * Si un usuario esta dado de baja logica (Activo == false), bloquear tanto
+    su inicio de sesion (local o Google) como cualquier peticion con sesion ya
+    abierta.
+  * Maximo 3 intentos fallidos de login antes de bloquear temporalmente (el
+    backend debe llevar el conteo y rechazar el intento aunque en HTML vuelvan
+    a habilitar el boton).
+  * El Captcha se valida tanto en el Frontend como en el Backend (tanto en
+    Login como en Registro autonomo de clientes).
+
+TAREAS Y UBICACION EN EL PROYECTO:
+
+1. Modelo de Usuario, BD y Migracion inicial
+   - Archivos: APINwind8/APINwind/Models/Usuario.cs
+               APINwind8/APINwind/Data/ContextoBD.cs
+               APINwind8/APINwind/Migrations/
+   - Que hacer:
+     * Agregar a Usuario: Rol ("Cliente", "Empleado", "Administrador"),
+       PasswordHash, Activo (bool, default true), IntentosFallidos (int),
+       BloqueadoHasta (DateTime?), CustomerId (string(5)?), EmployeeId (int?).
+     * Configurar indice unico en Usuario.Email y coordinar con Persona 2 para
+       incluir el campo de baja logica de Customer en la misma migracion.
+
+2. Registro autonomo de Clientes, Login local, Captcha y 3 intentos
+   - Archivos: APINwind8/APINwind/Controllers/AuthController.cs (nuevo)
+               APINwind8/APINwind/DTOs/Auth/ (nuevo)
+   - Que hacer:
+     * POST /api/Auth/register:
+       - Validar token de Captcha en servidor antes de registrar.
+       - Validar campos (nombre, correo, contrasena, datos minimos de cliente)
+         con longitudes reales de Customers (CompanyName max 40, ContactName
+         max 30, Phone max 24, etc.).
+       - Verificar que no exista el correo; crear Customer (con CustomerId unico
+         de 5 letras) y Usuario con rol "Cliente" dentro de una transaccion.
+     * POST /api/Auth/login:
+       - Validar token de Captcha en servidor.
+       - Revisar si el usuario esta activo (Activo == true) y si no esta
+         bloqueado temporalmente (BloqueadoHasta > ahora).
+       - Si falla la contrasena, incrementar IntentosFallidos; al llegar a 3,
+         establecer BloqueadoHasta y devolver HTTP 423/429 indicando bloqueo.
+       - Si acierta, reiniciar IntentosFallidos a 0 y emitir la cookie de sesion
+         (o JWT) con Claims de Id, Email, Name, Role, CustomerId / EmployeeId.
+     * GET /api/Auth/me (o actualizar GoogleOAuthController):
+       - Devolver solo Id, Nombre, Email, Rol, CustomerId (nunca hashes).
+
+3. Ajustes de seguridad en Google OAuth y configuracion global en Program.cs
+   - Archivos: APINwind8/APINwind/Controllers/GoogleOAuthController.cs
+               APINwind8/APINwind/Program.cs
+               APINwind8/APINwind/Utils/SanitizerHelper.cs (nuevo)
+   - Que hacer:
+     * Corregir Open Redirect en GoogleOAuthController (metodos GoogleLogin y
+       Logout): validar que returnUrl pertenezca solo a origenes permitidos del
+       frontend; si mandan una URL externa, ignorarla y usar el login por
+       defecto.
+     * Al iniciar sesion con Google: si es usuario nuevo, crearlo con rol
+       "Cliente" y crearle/vincularle su ficha en Customers (CustomerId de 5
+       caracteres). Si ya existia pero tiene Activo == false, rechazar acceso.
+     * En Program.cs:
+       - Configurar politicas de autorizacion por rol ("SoloAdmin",
+         "EmpleadoOAdmin", "Cliente", "loggedIn").
+       - Quitar CORS abierto (policy.SetIsOriginAllowed(origin => true)) y
+         dejar una lista blanca de origenes permitidos (en local y produccion).
+       - Agregar middleware de cabeceras anti-clickjacking:
+         X-Frame-Options: DENY, Content-Security-Policy: frame-ancestors 'none'
+         y X-Content-Type-Options: nosniff.
+       - Agregar manejo global de excepciones (UseExceptionHandler) para que
+         cualquier error inesperado o JSON malformado devuelva { "mensaje": ... }
+         sin stack traces ni detalles de MySQL.
+     * Crear SanitizerHelper.cs para limpiar/rechazar payloads con HTML/scripts
+       (XSS) y compartirlo con Personas 2 y 3.
+
+4. Gestion de Empleados y Administradores (solo Administrador)
+   - Archivos: APINwind8/APINwind/Controllers/UsersController.cs (nuevo)
+               APINwind8/APINwind/DTOs/Users/ (nuevo)
+   - Que hacer:
+     * Proteger todo el controlador con [Authorize(Roles = "Administrador")].
+     * Alta de Empleado y Administrador: validar longitudes de Employees
+       (FirstName max 10, LastName max 20, Title max 30, etc.), evitar correo
+       duplicado y guardar en Employees y Usuarios en una sola transaccion,
+       asignando Rol = "Empleado" o "Administrador".
+     * Listado y baja logica (activar/desactivar cuenta, evitando que el admin
+       en sesion se desactive a si mismo). Usar DTOs sin Photo ni PasswordHash.
+
+5. Pantallas de Login, Registro, Usuarios y Guardas por URL en Frontend
+   - Archivos: Frontend/login.html y Frontend/js/login.js
+               Frontend/registro.html y Frontend/js/registro.js (nuevos)
+               Frontend/usuarios.html y Frontend/js/usuarios.js (nuevos)
+               Frontend/js/auth.js
+   - Que hacer:
+     * En login.html/js: formulario de correo y contrasena + Captcha + boton de
+       Google + mensajes claros de intentos fallidos y bloqueo.
+     * En registro.html/js: formulario autonomo de cliente + validaciones HTML/JS
+       + Captcha.
+     * En auth.js:
+       - Funcion de verificacion por URL que reciba los roles permitidos de la
+         pagina; consulta la sesion real al backend, redirige a login.html si no
+         hay sesion (401) o a una pagina permitida / mensaje de acceso denegado
+         si el rol no coincide (403).
+       - Ocultar enlaces del menu segun el rol real y crear funciones globales
+         escapeHtml() y mostrarAlertaSegura() usando textContent (sin innerHTML
+         con texto sin escapar).
+     * En usuarios.html/js: vista protegida solo para "Administrador" con tabla
+       y modal para alta de empleados/admins y baja logica.
+
+
+================================================================================
+PERSONA 2: GESTION DE CLIENTES (BAJA LOGICA), VENTAS Y REGLAS DE NEGOCIO
+================================================================================
+
+REGLAS QUE DEBES APLICAR EN TODO TU MODULO (LEER ANTES DE PROGRAMAR):
+- Validacion doble (Frontend y Backend): Todos los formularios de clientes y
+  peticiones de compra deben validarse en HTML/JS y tambien en los DTOs del
+  backend (tipos, obligatorios, rangos > 0 y longitudes reales de la BD). Si
+  alguien edita el HTML o manda datos manipulados por consola, el backend debe
+  rechazarlos con HTTP 400 y mensaje claro.
+- Autorizacion en API y por URL (y anti-IDOR):
+  * Gestion de clientes (alta, listado completo, edicion general, baja logica):
+    solo "Empleado" y "Administrador".
+  * Un "Cliente" solo puede ver/editar SU propio perfil y ver SU propio historial
+    de ventas. Si intenta pedir /api/Customers/{otroId} o /api/Orders/{otroId}
+    cambiando el ID en la URL o consola, devolver 403 Forbidden.
+  * Un "Cliente" al editar su perfil no puede modificar su CustomerId, Rol ni
+    Activo.
+  * Revisar acceso por URL al abrir clientes.html, ventas.html y catalogo.html.
+- Cero datos de mas (DTOs): Nunca devuelvas ni recibas entidades completas de
+  EF Core. En Customers nunca envies Image ni ImageThumbnail. En Orders nunca
+  envies Photo del empleado ni listas anidadas innecesarias.
+- Mensajes adecuados y sin fugas: Todas las respuestas de error deben devolver
+  { "mensaje": "..." } comprensible para el usuario (400, 403, 404, 409).
+- Sanitizacion XSS: Usar SanitizerHelper (de Persona 1) al recibir textos en
+  backend y usar escapeHtml() / textContent en todas las tablas, tarjetas,
+  modales y alertas de clientes.js, ventas.js y catalogo.js (corrigiendo
+  mostrarAlerta actual de catalogo.js que usa innerHTML directo).
+- Reglas de negocio de tu modulo:
+  * Prohibido borrar clientes o ventas fisicamente: en Northwind Orders tiene
+    ON DELETE CASCADE hacia Customers. Eliminar un cliente usara siempre baja
+    logica (Activo = false); intentar borrar una venta devolvera 400/405.
+  * Evitar duplicados en clientes: validar que no exista el CustomerId (5
+    caracteres en mayusculas) ni otro cliente con el mismo CompanyName/correo.
+  * En ventas (Orders + OrderDetails), NUNCA confiar en datos del navegador:
+    - Ignorar UnitPrice, Discount, Freight o totales enviados desde JS. El
+      precio se consulta directo de Products en la BD.
+    - Prohibir compra de productos inexistentes o con Discontinued == true.
+    - Validar Quantity > 0 y stock suficiente (UnitsInStock >= Quantity),
+      descontando UnitsInStock en BD dentro de una transaccion.
+    - En Northwind order details tiene llave compuesta (OrderID, ProductID): si
+      alguien manda el mismo ProductId repetido en el JSON de la venta para
+      burlar el stock o provocar error, rechazar duplicados o agruparlos antes
+      de validar existencias.
+    - Si quien compra es rol "Cliente", ignorar cualquier CustomerId enviado en
+      el JSON y usar el de su sesion. Si vende un "Empleado" o "Administrador",
+      verificar que el CustomerId seleccionado exista y tenga Activo == true.
+    - Validar longitudes de envio en Orders (ShipName max 40, ShipAddress max 60,
+      ShipCity/Region/Country max 15, ShipPostalCode max 10) y que ShipVia
+      exista en Shippers si se envia.
+
+TAREAS Y UBICACION EN EL PROYECTO:
+
+1. Baja logica en el modelo de Clientes
+   - Archivos: APINwind8/APINwind/Models/Customer.cs
+               APINwind8/APINwind/Data/ContextoBD.cs
+   - Que hacer:
+     * Agregar Activo (bool, default true) y FechaBaja (DateTime?) en Customer
+       para coordinar su inclusion en la migracion de BD del Dia 1.
+
+2. API de Gestion de Clientes
+   - Archivos: APINwind8/APINwind/Controllers/CustomersController.cs (nuevo)
+               APINwind8/APINwind/DTOs/Customers/ (nuevo)
+   - Que hacer:
+     * GET /api/Customers y GET /api/Customers/{id} (solo Empleado/Admin, o el
+       propio Cliente en su ID).
+     * POST /api/Customers (Empleado/Admin): validar longitudes reales de la
+       tabla customers (CustomerId 5 chars, CompanyName max 40, ContactName max
+       30, Phone max 24, etc.), evitar duplicados y sanitizar texto.
+     * PUT /api/Customers/{id}: editar con DTO especifico sin permitir cambiar
+       CustomerId ni campos sensibles.
+     * PATCH /api/Customers/{id}/baja y /reactivar (y bloquear DELETE fisico o
+       hacer que DELETE ejecute baja logica).
+
+3. API de Ventas / Pedidos (Orders y OrderDetails)
+   - Archivos: APINwind8/APINwind/Controllers/OrdersController.cs (nuevo)
+               APINwind8/APINwind/DTOs/Orders/ (nuevo)
+   - Que hacer:
+     * POST /api/Orders: implementar todas las reglas anti-falsificacion dentro
+       de BeginTransactionAsync (precio desde BD, no descontinuados, control de
+       duplicados en detalle, validacion y descuento de stock, CustomerId desde
+       sesion para rol Cliente, cliente activo para Empleado/Admin, fechas
+       asignadas en servidor).
+     * GET /api/Orders y GET /api/Orders/{id}: devolver historial resumido y
+       detalle con DTOs; filtrar por CustomerId del usuario cuando el rol sea
+       "Cliente" y validar propiedad en el detalle por ID.
+     * GET /api/Shippers (o dentro de OrdersController/ShippersController si hace
+       falta listar paqueterias autorizadas al registrar una venta).
+
+4. Frontend de Clientes (Gestion y Baja Logica)
+   - Archivos: Frontend/clientes.html (nuevo)
+               Frontend/js/clientes.js (nuevo)
+   - Que hacer:
+     * Al entrar, validar rol por URL con auth.js (solo Empleado/Administrador).
+     * Listado de clientes (mostrando estado Activo / Dado de baja), buscador,
+       modal de alta/edicion con validacion HTML+JS (longitudes exactas de BD) y
+       botones para dar de baja logica / reactivar.
+     * Renderizado 100% seguro contra XSS (sin concatenar datos sin escapar).
+
+5. Frontend de Catalogo con Compra/Carrito y Pantalla de Ventas
+   - Archivos: Frontend/catalogo.html y Frontend/js/catalogo.js
+               Frontend/ventas.html y Frontend/js/ventas.js (nuevos)
+   - Que hacer:
+     * En catalogo.html/js:
+       - Corregir mostrarAlerta() para escapar HTML y quitar la exposicion de
+         datos internos (unitsOnOrder, reorderLevel) en el modal de detalle para
+         clientes.
+       - Agregar carrito / boton de compra: bloquear visualmente productos
+         descontinuados o sin stock, validar cantidades enteras > 0 en JS y
+         enviar unicamente productId y quantity al backend (sin precios).
+     * En ventas.html/js:
+       - Proteger por URL con auth.js segun rol.
+       - Mostrar historial de ventas (y detalle de cada pedido) usando DTOs y
+         escape XSS; si es Empleado o Administrador, permitir registrar venta
+         seleccionando un cliente activo.
+
+
+================================================================================
+PERSONA 3: PRODUCTOS/CATALOGO (PROGRAMACION) + DESPLIEGUE, DOMINIO Y HTTPS
+================================================================================
+
+REGLAS QUE DEBES APLICAR EN TODO TU MODULO (LEER ANTES DE PROGRAMAR):
+- Validacion doble (Frontend y Backend): El formulario de productos (index.html /
+  productos.js) debe validar en HTML/JS (obligatorios, longitudes, numeros >= 0)
+  y el backend debe validar exactamente lo mismo en los DTOs. Si alguien
+  quita atributos en DevTools o manda un CategoryId/SupplierId inventado o un
+  precio negativo por consola, el backend debe rechazarlo con 400.
+- Autorizacion en API y por URL:
+  * Proteger SuppliersController (actualmente no tiene [Authorize]) y restringir
+    CategoriesController y ProductsController por rol: lectura (GET) para
+    usuarios autenticados y escritura (POST/PUT/DELETE) solo para "Empleado" y
+    "Administrador".
+  * En Frontend, proteger index.html con verificacion de rol por URL (si un
+    "Cliente" entra a index.html directo por la barra de direcciones, redirigir
+    a catalogo.html; no enviarlo a login.html si ya tiene sesion).
+- Cero datos de mas (DTOs): Dejar de devolver y recibir la entidad Product
+  directa en ProductsController (GetProduct, PostProduct, PutProduct) para
+  evitar overposting. Usar DTOs separados segun el uso (en el catalogo publico
+  de clientes no enviar datos internos como ReorderLevel o UnitsOnOrder).
+- Mensajes adecuados y sin fugas: Leer y mostrar en productos.js el mensaje real
+  JSON { "mensaje": "..." } que devuelve el backend (actualmente muestra un
+  texto generico cuando falla POST/PUT) y no ocultar errores 403 redirigiendo a
+  login si ya hay sesion.
+- Sanitizacion XSS: Aplicar SanitizerHelper (de Persona 1) en entradas de
+  ProductsController y corregir en productos.js tanto mostrarAlerta() como las
+  columnas de DataTables (escapando ProductName, Supplier y Category al
+  renderizar la tabla para bloquear XSS almacenado).
+- Reglas de negocio de tu modulo:
+  * Prohibido eliminar productos fisicamente: DeleteProduct no debe usar Remove()
+    (ya que rompe pedidos o falla por FK en order details). Debe aplicar baja
+    logica (marcar Discontinued = true) o devolver mensaje claro.
+  * Evitar duplicados: no permitir crear o renombrar un producto con un
+    ProductName que ya exista (comparacion sin distinguir mayusculas/minusculas).
+  * Validar integridad referencial antes de guardar: comprobar que CategoryId y
+    SupplierId existan en la BD cuando se envien.
+  * Validar longitudes de BD (ProductName max 40, QuantityPerUnit max 20) y no
+    permitir UnitPrice, UnitsInStock, UnitsOnOrder ni ReorderLevel negativos.
+
+--- PARTE A: TAREAS DE PROGRAMACION ---
+
+1. Refactorizacion de ProductsController, CategoriesController y SuppliersController
+   - Archivos: APINwind8/APINwind/Controllers/ProductsController.cs
+               APINwind8/APINwind/Controllers/CategoriesControler.cs
+               APINwind8/APINwind/Controllers/SuppliersController.cs
+               APINwind8/APINwind/DTOs/Catalogo/ (nuevo)
+   - Que hacer:
+     * Agregar [Authorize] a SuppliersController y politicas por rol en los 3
+       controladores (lectura autenticada; altas/cambios solo Empleado/Admin).
+     * Crear DTOs de creacion, actualizacion, detalle interno y catalogo publico
+       (sin exponer campos internos a clientes ni permitir overposting).
+     * En ProductsController:
+       - Cambiar DeleteProduct a baja logica (Discontinued = true) y agregar
+         endpoint para reactivar si hace falta.
+       - Validar duplicados por ProductName (retornar HTTP 409 Conflict con
+         mensaje claro).
+       - Validar existencia de CategoryId y SupplierId, valores >= 0, longitudes
+         maximas y sanitizacion XSS en texto y filtro de busqueda.
+
+2. Actualizacion del Frontend de Productos y Configuracion de API
+   - Archivos: Frontend/index.html
+               Frontend/js/productos.js
+               Frontend/js/config.js
+   - Que hacer:
+     * En index.html y productos.js:
+       - Agregar guarda de acceso por URL desde auth.js (solo Empleado/Admin).
+       - Adaptar formulario y peticiones a los nuevos DTOs, aplicando validacion
+         en HTML5 + JS acorde a la BD (maxlength 40 en nombre, >= 0 en precios
+         y stock).
+       - Cambiar el boton y modal de "Eliminar" por "Descontinuar / Reactivar".
+       - Escapar todas las celdas en DataTables (render con escapeHtml) y usar
+         alertas seguras contra XSS mostrando el mensaje real del servidor.
+     * En config.js:
+       - Detectar si corre en local (localhost / 127.0.0.1) para apuntar a
+         https://localhost:7192 o si esta en produccion para apuntar al dominio
+         HTTPS publicado.
+
+--- PARTE B: DESPLIEGUE, DOMINIO Y CERTIFICADO HTTPS ---
+
+3. Base de datos y Publicacion de Backend + Frontend (Azure o Hosting adicional)
+   - Donde: Portal de Azure / Hosting elegido + archivos de configuracion del
+            servidor web (sin subir secretos al repo Git)
+   - Que hacer:
+     * Crear la BD MySQL en la nube (Azure Database for MySQL o hosting), correr
+       las migraciones finales de EF Core y cargar los datos base de Northwind
+       mas un usuario Administrador inicial.
+     * Publicar APINwind8/APINwind en Azure App Service (o hosting) cargando por
+       variables de entorno / App Settings: ConnectionStrings:ConexionNwind,
+       Authentication:Google:ClientId, Authentication:Google:ClientSecret,
+       clave secreta del Captcha y origenes permitidos de CORS/returnUrl.
+     * Publicar la carpeta Frontend/ (Azure Static Web Apps, App Service o
+       hosting web) e incluir archivo de cabeceras del servidor estatico
+       (staticwebapp.config.json, web.config o .htaccess) con
+       X-Frame-Options: DENY y Content-Security-Policy: frame-ancestors 'none'
+       para bloquear clickjacking tambien en el Frontend.
+
+4. Adquisicion de Dominio economico y Configuracion DNS
+   - Donde: Registrador de dominios + Panel DNS + Google Cloud + proveedor Captcha
+   - Que hacer:
+     * Comprar el dominio mas economico disponible y apuntar los registros DNS
+       (A, CNAME, TXT de verificacion) hacia el Frontend y la API publicados.
+     * Actualizar en Google Cloud Console (Google Auth platform): Origenes
+       autorizados de JavaScript, URIs de redireccionamiento autorizados
+       (https://TU_DOMINIO_API/signin-google) y Dominios autorizados.
+     * Registrar el dominio productivo en el panel del Captcha.
+
+5. Certificado SSL/TLS, HTTPS y Pruebas finales en produccion
+   - Donde: Servidor Web / Azure / Hosting / Cloudflare
+   - Que hacer:
+     * Instalar/activar certificado SSL/TLS en el servidor web para habilitar
+       HTTPS tanto en el dominio del Frontend como en el de la API y forzar la
+       redireccion de HTTP a HTTPS.
+     * Verificar en el sitio publicado: inicio de sesion (OAuth + local con
+       Captcha y 3 intentos), cookies seguras (Secure + SameSite), bloqueo de
+       <iframe> (clickjacking) y pruebas de manipulacion desde DevTools.
+
+
+================================================================================
+LISTA DE VERIFICACION CONTRA REQUERIMIENTOS (ProyectoPW2.docx)
+================================================================================
+[x] Autenticacion (registro autonomo de clientes + OAuth/JWT) ....... Persona 1
+[x] Registro admins/empleados (solo admin, alta en Employees) ....... Persona 1
+[x] Captcha y/o 3 intentos (validado en Frontend y Backend) ......... Persona 1 (+ dominio en Persona 3)
+[x] Gestion de clientes (baja logica) y registro de ventas .......... Persona 2
+[x] Autorizacion API + revision de acceso por URL (anti-IDOR) ....... Personas 1, 2 y 3 (cada quien su modulo)
+[x] Mensajes adecuados + evitar informacion de mas (DTOs) ........... Personas 1, 2 y 3 (cada quien su modulo)
+[x] Reglas de negocio (no borrado, no duplicados, anti-falsif.) ..... Personas 1, 2 y 3 (cada quien su modulo)
+[x] Evitar clickjacking (IFRAME) en API y Frontend .................. Persona 1 (API) + Persona 3 (Frontend/hosting)
+[x] Sanitizacion de entradas y salidas contra XSS ................... Persona 1 (base) + Personas 2 y 3 (su modulo)
+[x] Publicar APP (Azure/Hosting) + Dominio + Certificado HTTPS ...... Persona 3
+================================================================================

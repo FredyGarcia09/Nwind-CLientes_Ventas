@@ -1,17 +1,64 @@
-﻿using APINwind.Models;
+﻿using System;
+using System.Linq;
+using System.Security.Claims;
+using System.Threading.Tasks;
 using APINwind.Data;
+using APINwind.Middleware;
+using APINwind.Models;
+using APINwind.Services;
+using APINwind.Utils;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Google;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using System.Security.Claims;
+using Microsoft.Extensions.Logging;
 
 var builder = WebApplication.CreateBuilder(args);
+
+var originOptions = new FrontendOriginOptions(builder.Configuration);
+builder.Services.AddSingleton(originOptions);
+
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost;
+    options.KnownNetworks.Clear();
+    options.KnownProxies.Clear();
+});
 
 builder.Services.AddDbContext<ContextoBD>(options =>
     options.UseMySql(builder.Configuration.GetConnectionString("ConexionNwind"),
     ServerVersion.AutoDetect(builder.Configuration.GetConnectionString("ConexionNwind"))));
 
-builder.Services.AddControllers();
+builder.Services.AddHttpClient("Captcha", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(10);
+});
+builder.Services.AddScoped<ICaptchaService, CaptchaService>();
+builder.Services.AddScoped<IPasswordHasher<Usuario>, PasswordHasher<Usuario>>();
+builder.Services.AddScoped<UsuarioCuentaService>();
+
+builder.Services.AddControllers()
+    .ConfigureApiBehaviorOptions(options =>
+    {
+        options.InvalidModelStateResponseFactory = context =>
+        {
+            var primerError = context.ModelState.Values
+                .SelectMany(v => v.Errors)
+                .Where(e => e.Exception == null && !MensajesError.EsMensajeTecnicoFramework(e.ErrorMessage))
+                .Select(e => e.ErrorMessage)
+                .FirstOrDefault();
+
+            if (string.IsNullOrWhiteSpace(primerError))
+            {
+                primerError = MensajesError.DatosInvalidos;
+            }
+
+            return new BadRequestObjectResult(new { mensaje = primerError });
+        };
+    });
 
 // Autenticación con cookie de sesión y Google OAuth
 builder.Services.AddAuthentication("cookie")
@@ -22,35 +69,68 @@ builder.Services.AddAuthentication("cookie")
         o.Cookie.SecurePolicy = CookieSecurePolicy.Always;
         o.Cookie.HttpOnly = true;
 
-        // Devolver códigos HTTP en lugar de redirigir en llamadas a la API
-        o.Events.OnRedirectToLogin = context =>
+        // Valida en cada petición que la cuenta siga activa en BD
+        o.Events.OnValidatePrincipal = async context =>
         {
-            if (context.Request.Path.StartsWithSegments("/api"))
+            var cuentaService = context.HttpContext.RequestServices.GetRequiredService<UsuarioCuentaService>();
+            var usuario = await cuentaService.ObtenerUsuarioDesdeClaimsAsync(context.Principal);
+
+            if (usuario == null)
             {
-                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-                return Task.CompletedTask;
+                context.RejectPrincipal();
+                await context.HttpContext.SignOutAsync("cookie");
+                return;
             }
-            context.Response.Redirect(context.RedirectUri);
-            return Task.CompletedTask;
+
+            var errorEstado = await cuentaService.ValidarEstadoActivoAsync(usuario);
+            if (errorEstado != null)
+            {
+                context.HttpContext.Items["CuentaDesactivada"] = errorEstado;
+                context.RejectPrincipal();
+                await context.HttpContext.SignOutAsync("cookie");
+            }
         };
 
-        o.Events.OnRedirectToAccessDenied = context =>
+        // En rutas de API devuelve 401 en JSON en vez de redirigir
+        o.Events.OnRedirectToLogin = async context =>
         {
-            if (context.Request.Path.StartsWithSegments("/api"))
+            if (EsPeticionApiOJson(context.Request))
             {
-                context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                return Task.CompletedTask;
+                if (context.HttpContext.Items.TryGetValue("CuentaDesactivada", out var msgObj) &&
+                    msgObj is string msgDesactivada)
+                {
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    await context.Response.WriteAsJsonAsync(new { mensaje = msgDesactivada });
+                    return;
+                }
+
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                await context.Response.WriteAsJsonAsync(new { mensaje = MensajesError.NoAutenticado });
+                return;
             }
 
             context.Response.Redirect(context.RedirectUri);
-            return Task.CompletedTask;
+        };
+
+        o.Events.OnRedirectToAccessDenied = async context =>
+        {
+            if (EsPeticionApiOJson(context.Request))
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await context.Response.WriteAsJsonAsync(new { mensaje = MensajesError.SinPermisos });
+                return;
+            }
+
+            context.Response.Redirect(context.RedirectUri);
         };
     })
     .AddGoogle(googleOptions =>
     {
         googleOptions.SignInScheme = "cookie";
-        googleOptions.ClientId = builder.Configuration["Authentication:Google:ClientId"]!;
-        googleOptions.ClientSecret = builder.Configuration["Authentication:Google:ClientSecret"]!;
+        googleOptions.ClientId = builder.Configuration["Authentication:Google:ClientId"]
+            ?? throw new InvalidOperationException("Falta configurar Authentication:Google:ClientId.");
+        googleOptions.ClientSecret = builder.Configuration["Authentication:Google:ClientSecret"]
+            ?? throw new InvalidOperationException("Falta configurar Authentication:Google:ClientSecret.");
         googleOptions.SaveTokens = false;
 
         googleOptions.Scope.Clear();
@@ -61,35 +141,54 @@ builder.Services.AddAuthentication("cookie")
         googleOptions.TokenEndpoint = "https://oauth2.googleapis.com/token";
         googleOptions.CallbackPath = "/signin-google";
 
-        // Registrar al usuario en la BD la primera vez que inicia sesión
         googleOptions.Events = new Microsoft.AspNetCore.Authentication.OAuth.OAuthEvents
         {
             OnTicketReceived = async context =>
             {
-                var dbContext = context.HttpContext.RequestServices.GetRequiredService<ContextoBD>();
+                var destinoLogin = originOptions.ValidarReturnUrl(context.Properties?.RedirectUri)
+                    ?? originOptions.DefaultLoginUrl;
 
                 var email = context.Principal?.FindFirst(ClaimTypes.Email)?.Value;
                 var nombre = context.Principal?.FindFirst(ClaimTypes.Name)?.Value;
 
-                if (!string.IsNullOrEmpty(email))
+                if (string.IsNullOrWhiteSpace(email))
                 {
-                    var existeUsuario = await dbContext.Usuarios.AnyAsync(u => u.Email == email);
-
-                    if (!existeUsuario)
-                    {
-                        dbContext.Usuarios.Add(new Usuario
-                        {
-                            Email = email,
-                            Nombre = nombre ?? "Usuario de Google"
-                        });
-                        await dbContext.SaveChangesAsync();
-                    }
+                    var msg = Uri.EscapeDataString("Google no proporcionó un correo electrónico válido.");
+                    context.Response.Redirect($"{destinoLogin}?error={msg}");
+                    context.HandleResponse();
+                    return;
                 }
+
+                var cuentaService = context.HttpContext.RequestServices.GetRequiredService<UsuarioCuentaService>();
+                var (usuario, error) = await cuentaService.ObtenerORegistrarUsuarioGoogleAsync(email, nombre);
+
+                if (usuario == null)
+                {
+                    var msg = Uri.EscapeDataString(error ?? "Tu cuenta se encuentra desactivada. Contacta al administrador.");
+                    context.Response.Redirect($"{destinoLogin}?error={msg}");
+                    context.HandleResponse();
+                    return;
+                }
+
+                context.Principal = UsuarioCuentaService.ConstruirPrincipal(usuario);
+            },
+            OnRemoteFailure = context =>
+            {
+                var logger = context.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>()
+                    .CreateLogger("GoogleOAuth");
+                logger.LogWarning(context.Failure, "Error en el inicio de sesión con Google.");
+
+                var destinoLogin = originOptions.ValidarReturnUrl(context.Properties?.RedirectUri)
+                    ?? originOptions.DefaultLoginUrl;
+                var msg = Uri.EscapeDataString("No se pudo completar el inicio de sesión con Google.");
+                context.Response.Redirect($"{destinoLogin}?error={msg}");
+                context.HandleResponse();
+                return Task.CompletedTask;
             }
         };
     });
 
-// Política de autorización basada en la cookie
+// Políticas de autorización por rol
 builder.Services.AddAuthorization(options =>
 {
     options.AddPolicy("loggedIn", policy =>
@@ -97,24 +196,49 @@ builder.Services.AddAuthorization(options =>
         policy.AddAuthenticationSchemes("cookie")
               .RequireAuthenticatedUser();
     });
+
+    options.AddPolicy("SoloAdmin", policy =>
+    {
+        policy.AddAuthenticationSchemes("cookie")
+              .RequireAuthenticatedUser()
+              .RequireRole(UsuarioCuentaService.RolAdministrador);
+    });
+
+    options.AddPolicy("EmpleadoOAdmin", policy =>
+    {
+        policy.AddAuthenticationSchemes("cookie")
+              .RequireAuthenticatedUser()
+              .RequireRole(UsuarioCuentaService.RolEmpleado, UsuarioCuentaService.RolAdministrador);
+    });
+
+    options.AddPolicy("Cliente", policy =>
+    {
+        policy.AddAuthenticationSchemes("cookie")
+              .RequireAuthenticatedUser()
+              .RequireRole(UsuarioCuentaService.RolCliente);
+    });
 });
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
-// Permitir credenciales en CORS para enviar la cookie de sesión desde el frontend
+// Orígenes permitidos en CORS con envío de cookies
 builder.Services.AddCors(options =>
 {
     options.AddDefaultPolicy(policy =>
     {
-        policy.SetIsOriginAllowed(origin => true)
-        .AllowAnyMethod()
-        .AllowAnyHeader()
-        .AllowCredentials();
+        policy.WithOrigins(originOptions.AllowedOrigins)
+              .AllowAnyMethod()
+              .AllowAnyHeader()
+              .AllowCredentials();
     });
 });
 
 var app = builder.Build();
+
+app.UseForwardedHeaders();
+
+app.UseMiddleware<ExceptionMiddleware>();
 
 if (app.Environment.IsDevelopment())
 {
@@ -132,3 +256,9 @@ app.UseAuthorization();
 app.MapControllers();
 
 app.Run();
+
+static bool EsPeticionApiOJson(HttpRequest request)
+{
+    return request.Path.StartsWithSegments("/api") ||
+           request.Path.StartsWithSegments("/auth");
+}

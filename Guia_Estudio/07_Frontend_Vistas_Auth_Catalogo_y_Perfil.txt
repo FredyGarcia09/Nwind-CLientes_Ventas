@@ -1,0 +1,883 @@
+================================================================================
+GUÍA DE ESTUDIO 07: FRONTEND DE LOGIN, REGISTRO, PERFIL, CATÁLOGO Y PRIVACIDAD
+Proyecto: Tienda Northwind (Frontend)
+================================================================================
+
+PROPÓSITO DE ESTE DOCUMENTO:
+Documenta con bloques de código literales las 5 vistas orientadas a autenticación,
+onboarding del cliente y catálogo/tienda:
+1) `login.html` + `js/login.js`
+2) `registro.html` + `js/registro.js`
+3) `perfil.html` + `js/perfil.js`
+4) `catalogo.html` + `js/catalogo.js`
+5) `privacidad.html`
+
+================================================================================
+1. INICIO DE SESIÓN: LOGIN.HTML Y JS/LOGIN.JS
+================================================================================
+
+1.1 Estructura HTML clave (`Frontend/login.html`, líneas 82-155):
+- Tarjeta centrada con Bootstrap Flex:
+  `<body class="d-flex align-items-center justify-content-center min-vh-100 p-3">`
+  `<div class="card login-card w-100 p-4">` (`max-width: 430px`).
+- Contenedor de alertas dinámicas: `<div id="contenedorAlertas"></div>` (L93).
+- Formulario: `<form id="frmLogin" class="needs-validation" novalidate>` (L95).
+  * `#Email`: `type="email" required maxlength="100" autocomplete="email"`.
+  * `#Password` dentro de `.input-group`: `type="password" required maxlength="100" autocomplete="current-password"`
+    junto a `<button type="button" id="btnTogglePassword" class="btn btn-outline-secondary">` con `<i class="bi bi-eye"></i>`.
+  * `#captchaContainer`: div vacío centrado donde `auth.js` monta el reCAPTCHA v2 explícito.
+  * `#btnLogin`: `type="submit"` con `#textoBtnLogin`.
+- Botón Google OAuth (`type="button"` para no enviar el form): `#btnGoogleLogin` con SVG inline de Google (L127-140).
+- Orden estricto de `<script>` (L148-154):
+  1. `bootstrap.bundle.min.js`
+  2. `js/config.js`
+  3. `js/auth.js`
+  4. `js/login.js`
+  5. `https://www.google.com/recaptcha/api.js?onload=onRecaptchaApiLoad&render=explicit` (`async defer` — se carga después de `auth.js` para que `window.onRecaptchaApiLoad` exista cuando Google lo invoque).
+
+1.2 Código literal completo (`Frontend/js/login.js`, líneas 1-192):
+```javascript
+const frmLogin = document.getElementById('frmLogin');
+const inputEmail = document.getElementById('Email');
+const inputPassword = document.getElementById('Password');
+const btnLogin = document.getElementById('btnLogin');
+const btnTogglePassword = document.getElementById('btnTogglePassword');
+const btnGoogleLogin = document.getElementById('btnGoogleLogin');
+
+const REGLAS_LOGIN = [
+    {
+        id: 'Email',
+        etiqueta: 'Correo electrónico',
+        requerido: true,
+        min: 0,
+        max: 100,
+        patron: PATRONES_VALIDACION.email,
+        mensajeRequerido: 'El correo electrónico es obligatorio.',
+        mensajeLongitud: 'Ingresa un correo electrónico válido.',
+        mensajePatron: 'Ingresa un correo electrónico válido.'
+    },
+    {
+        id: 'Password',
+        etiqueta: 'Contraseña',
+        requerido: true,
+        sinTrim: true,
+        sinXss: true,
+        min: 0,
+        max: 100,
+        mensajeRequerido: 'La contraseña es obligatoria.',
+        mensajeLongitud: 'La contraseña excede la longitud permitida.'
+    }
+];
+
+function limpiarFormularioLogin() {
+    limpiarValidacionFormulario(frmLogin);
+    if (inputEmail) {
+        inputEmail.value = '';
+    }
+    if (inputPassword) {
+        inputPassword.value = '';
+        inputPassword.type = 'password';
+    }
+    const icono = btnTogglePassword ? btnTogglePassword.querySelector('i') : null;
+    if (icono) {
+        icono.className = 'bi bi-eye';
+    }
+    reiniciarRecaptcha();
+}
+
+function mostrarMensajesUrl() {
+    const params = new URLSearchParams(window.location.search);
+    const errorMsg = params.get('error');
+    const registroOk = params.get('registro');
+
+    if (errorMsg) {
+        mostrarAlertaSegura('contenedorAlertas', errorMsg, 'danger');
+    } else if (registroOk === 'ok') {
+        mostrarAlertaSegura(
+            'contenedorAlertas',
+            'Tu cuenta fue registrada correctamente. Inicia sesión con tu correo y contraseña.',
+            'success'
+        );
+    }
+}
+
+async function verificarSesionPrevia() {
+    const resultado = await obtenerSesionActual();
+    if (resultado.autenticado && resultado.usuario) {
+        redirigirSegunRol(resultado.usuario.rol, resultado.usuario.perfilCompleto);
+    }
+}
+
+if (btnTogglePassword && inputPassword) {
+    btnTogglePassword.addEventListener('click', () => {
+        const esPassword = inputPassword.type === 'password';
+        inputPassword.type = esPassword ? 'text' : 'password';
+        const icono = btnTogglePassword.querySelector('i');
+        if (icono) {
+            icono.className = esPassword ? 'bi bi-eye-slash' : 'bi bi-eye';
+        }
+    });
+}
+
+const enlaceRegistro = document.querySelector('a[href="registro.html"]');
+if (enlaceRegistro) {
+    enlaceRegistro.addEventListener('mousedown', (event) => {
+        event.preventDefault();
+        if (typeof limpiarEstilosValidacion === 'function') {
+            limpiarEstilosValidacion(frmLogin);
+        }
+    });
+}
+
+if (btnGoogleLogin) {
+    btnGoogleLogin.addEventListener('mousedown', (event) => {
+        event.preventDefault();
+        if (typeof limpiarEstilosValidacion === 'function') {
+            limpiarEstilosValidacion(frmLogin);
+        }
+    });
+
+    btnGoogleLogin.addEventListener('click', () => {
+        if (typeof limpiarEstilosValidacion === 'function') {
+            limpiarEstilosValidacion(frmLogin);
+        }
+
+        const captchaToken = obtenerTokenRecaptcha();
+        if (!captchaToken) {
+            mostrarAlertaSegura(
+                'contenedorAlertas',
+                'Por favor completa la casilla de verificación "No soy un robot" antes de continuar con Google.',
+                'warning'
+            );
+            const captchaEl = document.getElementById('captchaContainer');
+            if (captchaEl) {
+                captchaEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+            return;
+        }
+
+        const returnUrl = new URL('login.html', window.location.href).href;
+        window.location.href = `${API_BASE_URL}/auth/GoogleOAuth/google?returnUrl=${encodeURIComponent(returnUrl)}&captchaToken=${encodeURIComponent(captchaToken)}`;
+    });
+}
+
+if (frmLogin) {
+    inicializarValidacionEnTiempoReal(REGLAS_LOGIN);
+
+    frmLogin.addEventListener('submit', async (event) => {
+        event.preventDefault();
+
+        const errorValidacion = validarCamposTexto(REGLAS_LOGIN);
+        if (errorValidacion) {
+            mostrarAlertaSegura('contenedorAlertas', errorValidacion, 'warning');
+            const primerInvalido = frmLogin.querySelector('.is-invalid');
+            if (primerInvalido) primerInvalido.focus();
+            return;
+        }
+
+        const captchaToken = obtenerTokenRecaptcha();
+        if (!captchaToken) {
+            mostrarAlertaSegura('contenedorAlertas', 'Por favor completa la casilla de verificación "No soy un robot".', 'warning');
+            return;
+        }
+
+        const email = inputEmail.value.trim();
+        const password = inputPassword.value;
+
+        const textoOriginal = btnLogin.innerHTML;
+        btnLogin.disabled = true;
+        btnLogin.innerHTML = '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>Verificando...';
+
+        try {
+            const respuesta = await fetch(`${API_BASE_URL}/api/Auth/login`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                credentials: 'include',
+                body: JSON.stringify({
+                    email,
+                    password,
+                    captchaToken
+                })
+            });
+
+            if (respuesta.ok) {
+                const data = await respuesta.json();
+                const usuario = data?.usuario;
+                redirigirSegunRol(usuario?.rol, usuario?.perfilCompleto);
+                return;
+            }
+
+            const mensaje = await leerMensajeError(respuesta, 'No se pudo iniciar sesión.');
+            const tipoAlerta = respuesta.status === 423 || respuesta.status === 429 ? 'warning' : 'danger';
+            limpiarFormularioLogin();
+            mostrarAlertaSegura('contenedorAlertas', mensaje, tipoAlerta);
+        } catch (error) {
+            console.error('Error al iniciar sesión:', error);
+            limpiarFormularioLogin();
+            mostrarAlertaSegura('contenedorAlertas', 'Error de conexión con el servidor.', 'danger');
+        } finally {
+            btnLogin.disabled = false;
+            btnLogin.innerHTML = textoOriginal;
+        }
+    });
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+    mostrarMensajesUrl();
+    inicializarRecaptcha('captchaContainer');
+    await verificarSesionPrevia();
+});
+```
+
+
+================================================================================
+2. REGISTRO DE CLIENTES: REGISTRO.HTML Y JS/REGISTRO.JS
+================================================================================
+
+2.1 Estructura (`Frontend/registro.html`, líneas 64-195):
+- `<form id="frmRegistro" class="needs-validation" autocomplete="off" novalidate>`:
+  * `#Nombre`, `#Email`, `#Password` (`autocomplete="new-password"`), `#ConfirmPassword` (`autocomplete="new-password"`).
+  * `#CompanyName`, `#Phone` (`minlength="10" maxlength="10" inputmode="numeric" pattern="\d{10}"`),
+    `#ContactName`, `#ContactTitle`, `#Address`, `#PostalCode`, `#City`, `#Region`, `#Country`.
+  * `#captchaContainer` y botón `#btnRegistro`.
+
+2.2 Código literal de envío y validación (`Frontend/js/registro.js`, líneas 121-215):
+```javascript
+let parContrasenaRegistro = null;
+
+function leerCampo(id) {
+    const el = document.getElementById(id);
+    return el ? el.value.trim() : '';
+}
+
+function leerCampoOpcional(id) {
+    const valor = leerCampo(id);
+    return valor.length > 0 ? valor : null;
+}
+
+if (frmRegistro) {
+    inicializarValidacionEnTiempoReal(REGLAS_REGISTRO);
+    parContrasenaRegistro = configurarParContrasena('Password', 'ConfirmPassword');
+
+    frmRegistro.addEventListener('submit', async (event) => {
+        event.preventDefault();
+
+        const errorTexto = validarCamposTexto(REGLAS_REGISTRO);
+        const errorPassword = parContrasenaRegistro.validar();
+        const primerError = errorTexto || errorPassword;
+
+        if (primerError) {
+            mostrarAlertaSegura('contenedorAlertas', primerError, 'warning');
+            const primerInvalido = frmRegistro.querySelector('.is-invalid');
+            if (primerInvalido) primerInvalido.focus();
+            return;
+        }
+
+        const captchaToken = obtenerTokenRecaptcha();
+        if (!captchaToken) {
+            mostrarAlertaSegura('contenedorAlertas', 'Por favor completa la casilla de verificación "No soy un robot".', 'warning');
+            return;
+        }
+
+        const payload = {
+            nombre: leerCampo('Nombre'),
+            email: leerCampo('Email'),
+            password: document.getElementById('Password').value,
+            confirmPassword: document.getElementById('ConfirmPassword').value,
+            companyName: leerCampo('CompanyName'),
+            phone: leerCampo('Phone'),
+            contactName: leerCampoOpcional('ContactName'),
+            contactTitle: leerCampoOpcional('ContactTitle'),
+            address: leerCampoOpcional('Address'),
+            city: leerCampoOpcional('City'),
+            region: leerCampoOpcional('Region'),
+            postalCode: leerCampoOpcional('PostalCode'),
+            country: leerCampoOpcional('Country'),
+            captchaToken
+        };
+
+        const textoOriginal = btnRegistro.innerHTML;
+        btnRegistro.disabled = true;
+        btnRegistro.innerHTML = '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>Registrando...';
+
+        try {
+            const respuesta = await fetch(`${API_BASE_URL}/api/Auth/register`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                credentials: 'include',
+                body: JSON.stringify(payload)
+            });
+
+            if (respuesta.ok) {
+                window.location.href = 'login.html?registro=ok';
+                return;
+            }
+
+            reiniciarRecaptcha();
+            limpiarCamposContrasena('Password', 'ConfirmPassword');
+            const mensaje = await leerMensajeError(respuesta, 'No se pudo completar el registro.');
+            mostrarAlertaSegura('contenedorAlertas', mensaje, 'danger');
+        } catch (error) {
+            console.error('Error al registrar cliente:', error);
+            reiniciarRecaptcha();
+            limpiarCamposContrasena('Password', 'ConfirmPassword');
+            mostrarAlertaSegura('contenedorAlertas', 'Error de conexión con el servidor.', 'danger');
+        } finally {
+            btnRegistro.disabled = false;
+            btnRegistro.innerHTML = textoOriginal;
+        }
+    });
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+    inicializarRecaptcha('captchaContainer');
+    const resultado = await obtenerSesionActual();
+    if (resultado.autenticado && resultado.usuario) {
+        redirigirSegunRol(resultado.usuario.rol, resultado.usuario.perfilCompleto);
+    }
+});
+```
+Nota sobre `REGLAS_REGISTRO` (`registro.js`, L4-119): valida `Nombre`, `Email`, `CompanyName`, `Phone`, `ContactName`, `ContactTitle`, `Address`, `PostalCode`, `City`, `Region`, `Country` usando exactamente los patrones de `PATRONES_VALIDACION` (`auth.js`).
+
+
+================================================================================
+3. PERFIL Y ONBOARDING DE CLIENTES: PERFIL.HTML Y JS/PERFIL.JS
+================================================================================
+
+3.1 Propósito y flujo (`Frontend/perfil.html` + `Frontend/js/perfil.js`):
+Exclusivo para rol `Cliente` (`verificarAccesoPorRol(['Cliente'])`, L253).
+- Maneja los dos escenarios: onboarding tras primer login Google (`perfil.html?completar=1`) y actualización regular de datos de empresa/teléfono/dirección.
+- Carga y actualiza la ficha en `Customers` con `GET /api/Customers/{id}` y `PUT /api/Customers/{id}`.
+
+3.2 Bloques literales completos de carga y guardado (`Frontend/js/perfil.js`, líneas 121-267):
+```javascript
+function pintarResumenCuenta(usuario) {
+    const nombreEl = document.getElementById('perfilNombre');
+    const emailEl = document.getElementById('perfilEmail');
+    const rolEl = document.getElementById('perfilRol');
+    const idEl = document.getElementById('perfilCustomerId');
+
+    if (nombreEl) nombreEl.textContent = usuario.nombre || '-';
+    if (emailEl) emailEl.textContent = usuario.email || '-';
+    if (rolEl) rolEl.textContent = usuario.rol || 'Cliente';
+    if (idEl) idEl.textContent = usuario.customerId || '-';
+}
+
+async function cargarDatosPerfil() {
+    if (!usuarioActual?.customerId) {
+        mostrarAlertaSegura(
+            'contenedorAlertas',
+            'Tu cuenta aún no tiene una ficha de cliente vinculada. Cierra sesión e inicia sesión nuevamente.',
+            'warning'
+        );
+        if (btnGuardarPerfil) btnGuardarPerfil.disabled = true;
+        return;
+    }
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/api/Customers/${encodeURIComponent(usuarioActual.customerId)}`, {
+            credentials: 'include'
+        });
+
+        if (!res.ok) {
+            const msg = await leerMensajeError(res, 'No se pudo cargar tu información de perfil.');
+            mostrarAlertaSegura('contenedorAlertas', msg, 'danger');
+            return;
+        }
+
+        clienteActual = await res.json();
+        const empresaCargada = (clienteActual.companyName || '').trim();
+        const contactoCargado = (clienteActual.contactName || usuarioActual.nombre || '').trim();
+        const esEmpresaAutogeneradaPorGoogle =
+            usuarioActual.perfilCompleto === false &&
+            !clienteActual.phone &&
+            empresaCargada.toLowerCase() === contactoCargado.toLowerCase();
+
+        asignarValorCampo('CompanyName', esEmpresaAutogeneradaPorGoogle ? '' : clienteActual.companyName);
+        asignarValorCampo('Phone', clienteActual.phone);
+        asignarValorCampo('ContactName', clienteActual.contactName);
+        asignarValorCampo('ContactTitle', clienteActual.contactTitle);
+        asignarValorCampo('Address', clienteActual.address);
+        asignarValorCampo('PostalCode', clienteActual.postalCode);
+        asignarValorCampo('City', clienteActual.city);
+        asignarValorCampo('Region', clienteActual.region);
+        asignarValorCampo('Country', clienteActual.country);
+    } catch (error) {
+        console.error('Error al cargar perfil:', error);
+        mostrarAlertaSegura('contenedorAlertas', 'Error de conexión al cargar tu perfil.', 'danger');
+    }
+}
+
+if (frmPerfil) {
+    inicializarValidacionEnTiempoReal(REGLAS_PERFIL);
+
+    frmPerfil.addEventListener('submit', async (event) => {
+        event.preventDefault();
+
+        if (!usuarioActual?.customerId) return;
+
+        const errorValidacion = validarCamposTexto(REGLAS_PERFIL);
+        if (errorValidacion) {
+            mostrarAlertaSegura('contenedorAlertas', errorValidacion, 'warning');
+            const primero = frmPerfil.querySelector('.is-invalid');
+            if (primero) primero.focus();
+            return;
+        }
+
+        const payload = {
+            companyName: leerCampo('CompanyName'),
+            contactName: leerCampoOpcional('ContactName'),
+            contactTitle: leerCampoOpcional('ContactTitle'),
+            address: leerCampoOpcional('Address'),
+            city: leerCampoOpcional('City'),
+            region: leerCampoOpcional('Region'),
+            postalCode: leerCampoOpcional('PostalCode'),
+            country: leerCampoOpcional('Country'),
+            phone: leerCampo('Phone'),
+            fax: clienteActual?.fax ?? null
+        };
+
+        const textoOriginal = btnGuardarPerfil.innerHTML;
+        btnGuardarPerfil.disabled = true;
+        btnGuardarPerfil.innerHTML = '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>Guardando...';
+
+        try {
+            const res = await fetch(`${API_BASE_URL}/api/Customers/${encodeURIComponent(usuarioActual.customerId)}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify(payload)
+            });
+
+            if (!res.ok) {
+                const msg = await leerMensajeError(res, 'No se pudo actualizar tu perfil.');
+                mostrarAlertaSegura('contenedorAlertas', msg, 'danger');
+                return;
+            }
+
+            clienteActual = await res.json();
+            if (avisoCompletarPerfil) {
+                avisoCompletarPerfil.classList.add('d-none');
+            }
+
+            await obtenerSesionActual();
+            const veniaDeOnboarding = new URLSearchParams(window.location.search).get('completar') === '1';
+
+            if (veniaDeOnboarding) {
+                mostrarAlertaSegura('contenedorAlertas', 'Perfil completado correctamente. Redirigiendo al catálogo...', 'success');
+                setTimeout(() => {
+                    window.location.href = 'catalogo.html';
+                }, 1100);
+            } else {
+                mostrarAlertaSegura('contenedorAlertas', 'Tus datos se actualizaron correctamente.', 'success', 4000);
+            }
+        } catch (error) {
+            console.error('Error al actualizar perfil:', error);
+            mostrarAlertaSegura('contenedorAlertas', 'Error de conexión al guardar tus cambios.', 'danger');
+        } finally {
+            btnGuardarPerfil.disabled = false;
+            btnGuardarPerfil.innerHTML = textoOriginal;
+        }
+    });
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+    inicializarLogout();
+    usuarioActual = await verificarAccesoPorRol(['Cliente']);
+    if (!usuarioActual) return;
+
+    if (contenidoPerfil) {
+        contenidoPerfil.classList.remove('d-none');
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    if (avisoCompletarPerfil && (params.get('completar') === '1' || usuarioActual.perfilCompleto === false)) {
+        avisoCompletarPerfil.classList.remove('d-none');
+    }
+
+    pintarResumenCuenta(usuarioActual);
+    await cargarDatosPerfil();
+});
+```
+
+
+================================================================================
+4. CATÁLOGO CON SCROLL INFINITO Y CARRITO: CATALOGO.HTML Y JS/CATALOGO.JS
+================================================================================
+
+4.1 Estructura HTML clave (`Frontend/catalogo.html`, líneas 141-304):
+- Navbar con `#btnAbrirCarrito` (`data-bs-toggle="modal" data-bs-target="#modalCarrito"`) y `<span id="contadorCarrito">0</span>`.
+- Buscador `#frmBusqueda`: `#txtFiltro` (`maxlength="80"`), `#btnLimpiarFiltro` (`d-none`), `#btnBuscar` con `#iconoBuscar` y `#spinnerBuscar`.
+- Grid: `<div id="catalogoProductos" class="row row-cols-1 row-cols-md-2 row-cols-lg-3 g-3"></div>`.
+- Modales: `#modalDetalle` (`#modalDetalleTitulo`, `#modalDetalleContenido`) y `#modalCarrito` (`modal-lg`: `#tablaCarritoBody`, `#subtotalCarrito`, `#bloqueClienteVenta` oculto con `d-none` por defecto, `#selectClienteCarrito`, `#selectShipperCarrito`, `#shipNameCarrito`, `#shipAddressCarrito`, `#shipPostalCodeCarrito`, `#shipCityCarrito`, `#shipRegionCarrito`, `#shipCountryCarrito`).
+
+4.2 Bloques literales clave de `Frontend/js/catalogo.js` (Líneas 204-771):
+(Nota: `solicitarProductosAjax` con `XMLHttpRequest` está completo en la Guía 06).
+
+Renderizado de tarjetas con `DocumentFragment`, `escapeHtml` y `data-accion`/`data-id` (L508-552):
+```javascript
+function renderizarTarjetas(productos) {
+    const fragmento = document.createDocumentFragment();
+
+    productos.forEach(producto => {
+        mapaProductos.set(producto.productId, producto);
+
+        const col = document.createElement('div');
+        col.className = 'col';
+
+        const stock = Number(producto.unitsInStock ?? 0);
+        const descontinuado = Boolean(producto.discontinued);
+        const noDisponible = descontinuado || stock <= 0;
+
+        const precio = producto.unitPrice != null ? `$${parseFloat(producto.unitPrice).toFixed(2)}` : '$0.00';
+        const estadoBadge = descontinuado
+            ? '<span class="badge badge-descontinuado">Descontinuado</span>'
+            : (stock <= 0 ? '<span class="badge bg-danger">Sin stock</span>' : '');
+
+        col.innerHTML = `
+            <div class="card h-100 card-producto shadow-sm ${noDisponible ? 'opacity-75' : ''}">
+                <div class="card-body d-flex flex-column">
+                    <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
+                        <span class="badge badge-categoria">${escapeHtml(producto.category)}</span>
+                        ${estadoBadge}
+                    </div>
+                    <h5 class="card-title fw-semibold page-title mb-3">${escapeHtml(producto.productName)}</h5>
+                    <div class="mt-auto d-flex justify-content-between align-items-center gap-2 pt-2 border-top">
+                        <span class="fs-5 fw-bold precio-producto">${precio}</span>
+                        <div class="d-flex gap-1">
+                            <button type="button" class="btn btn-outline-primary btn-sm" data-accion="detalle" data-id="${Number(producto.productId)}">
+                                Ver detalles
+                            </button>
+                            <button type="button" class="btn btn-primary btn-sm" ${noDisponible ? 'disabled' : ''} data-accion="agregar" data-id="${Number(producto.productId)}">
+                                <i class="bi bi-cart-plus me-1"></i>${noDisponible ? 'No disp.' : 'Agregar'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `;
+        fragmento.appendChild(col);
+    });
+
+    catalogoProductos.appendChild(fragmento);
+}
+```
+
+Scroll infinito y paginación automática en pantallas altas (L554-595 y L694-699):
+```javascript
+function cargarSiguientePagina() {
+    if (estaCargando || !hayMasPaginas) return;
+
+    const paginaSolicitada = paginaActual + 1;
+    let textoResultado = '';
+    let huboExito = false;
+    establecerEstadoCarga(true);
+
+    solicitarProductosAjax(
+        paginaSolicitada,
+        filtroActual,
+        data => {
+            huboExito = true;
+            paginaActual = paginaSolicitada;
+            hayMasPaginas = Boolean(data.hayMas);
+            totalMostrados += data.productos.length;
+
+            renderizarTarjetas(data.productos);
+            contadorProductos.textContent = `${totalMostrados} de ${data.totalRegistros} productos`;
+
+            if (data.totalRegistros === 0) {
+                textoResultado = 'No se encontraron productos con ese criterio.';
+            } else if (!hayMasPaginas) {
+                textoResultado = 'No hay más productos por mostrar.';
+            } else {
+                textoResultado = 'Desliza hacia abajo para cargar más.';
+            }
+        },
+        error => {
+            mostrarAlerta(error, 'danger');
+            textoResultado = 'No se pudo completar la carga.';
+        },
+        () => {
+            establecerEstadoCarga(false, textoResultado);
+
+            // Si aún caben más elementos en pantalla sin scroll, carga otra página
+            if (huboExito && hayMasPaginas && document.documentElement.scrollHeight <= window.innerHeight + 20) {
+                cargarSiguientePagina();
+            }
+        }
+    );
+}
+
+window.addEventListener('scroll', () => {
+    const cercaDelFinal = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 100;
+    if (cercaDelFinal && hayMasPaginas && !estaCargando) {
+        cargarSiguientePagina();
+    }
+});
+```
+
+Modal de detalle con visibilidad condicionada por rol (`verDetalleProducto`, L613-691):
+```javascript
+async function verDetalleProducto(id) {
+    const contenido = document.getElementById('modalDetalleContenido');
+    const titulo = document.getElementById('modalDetalleTitulo');
+    const resumen = mapaProductos.get(id);
+
+    titulo.textContent = resumen ? resumen.productName : 'Detalle del producto';
+    contenido.innerHTML = `
+        <div class="text-center py-3 text-secondary">
+            <div class="spinner-border spinner-border-sm text-primary me-2" role="status"></div>
+            Cargando detalles...
+        </div>
+    `;
+    modalDetalleInstance.show();
+
+    try {
+        const respuesta = await fetch(`${getApiBaseUrl()}/api/Products/${id}`, {
+            credentials: 'include'
+        });
+
+        if (respuesta.status === 401 || respuesta.status === 403) {
+            window.location.href = 'login.html';
+            return;
+        }
+
+        if (!respuesta.ok) {
+            throw new Error(`HTTP ${respuesta.status}`);
+        }
+
+        const producto = await respuesta.json();
+        const precio = producto.unitPrice != null ? `$${parseFloat(producto.unitPrice).toFixed(2)}` : '$0.00';
+
+        // Campos internos de inventario solo visibles para empleados y administradores
+        const filasInternas = esStaff(rolUsuarioActual)
+            ? `
+                <li class="list-group-item d-flex justify-content-between">
+                    <span class="text-secondary">Unidades en pedido</span>
+                    <strong>${escapeHtml(producto.unitsOnOrder ?? 0)}</strong>
+                </li>
+                <li class="list-group-item d-flex justify-content-between">
+                    <span class="text-secondary">Nivel de reorden</span>
+                    <strong>${escapeHtml(producto.reorderLevel ?? 0)}</strong>
+                </li>
+              `
+            : '';
+
+        contenido.innerHTML = `
+            <ul class="list-group list-group-flush">
+                <li class="list-group-item d-flex justify-content-between">
+                    <span class="text-secondary">Categoría</span>
+                    <strong>${escapeHtml(resumen?.category || 'Sin categoría')}</strong>
+                </li>
+                <li class="list-group-item d-flex justify-content-between">
+                    <span class="text-secondary">Proveedor</span>
+                    <strong>${escapeHtml(resumen?.supplier || 'Sin proveedor')}</strong>
+                </li>
+                <li class="list-group-item d-flex justify-content-between">
+                    <span class="text-secondary">Presentación</span>
+                    <strong>${escapeHtml(producto.quantityPerUnit || 'N/A')}</strong>
+                </li>
+                <li class="list-group-item d-flex justify-content-between">
+                    <span class="text-secondary">Precio unitario</span>
+                    <strong class="precio-producto">${precio}</strong>
+                </li>
+                <li class="list-group-item d-flex justify-content-between">
+                    <span class="text-secondary">Unidades en stock</span>
+                    <strong>${escapeHtml(producto.unitsInStock ?? 0)}</strong>
+                </li>
+                ${filasInternas}
+                <li class="list-group-item d-flex justify-content-between">
+                    <span class="text-secondary">Estado</span>
+                    <strong>${producto.discontinued ? 'Descontinuado' : 'Activo'}</strong>
+                </li>
+            </ul>
+        `;
+    } catch (error) {
+        console.error('Error al cargar detalle:', error);
+        contenido.innerHTML = '<p class="text-danger mb-0">No se pudo cargar la información del producto.</p>';
+    }
+}
+```
+
+Confirmación de compra en carrito (`confirmarCompraCarrito`, L383-506):
+```javascript
+async function confirmarCompraCarrito(event) {
+    event.preventDefault();
+
+    if (usuarioActualCatalogo?.rol === 'Cliente' && usuarioActualCatalogo?.perfilCompleto === false) {
+        if (modalCarritoInstance) modalCarritoInstance.hide();
+        mostrarAlerta('Completa tus datos de empresa y teléfono en "Mi perfil" antes de finalizar tu compra.', 'warning');
+        return;
+    }
+
+    if (carritoItems.size === 0) {
+        mostrarAlerta('Tu carrito está vacío.', 'warning');
+        return;
+    }
+
+    const itemsLista = Array.from(carritoItems.values());
+    for (const item of itemsLista) {
+        if (!Number.isInteger(item.quantity) || item.quantity <= 0 || item.quantity > 32767) {
+            mostrarAlerta(`Cantidad inválida para "${item.productName}".`, 'warning');
+            return;
+        }
+        if (item.quantity > item.maxStock) {
+            mostrarAlerta(`La cantidad de "${item.productName}" supera el stock disponible (${item.maxStock}).`, 'warning');
+            return;
+        }
+    }
+
+    const shipViaRaw = (document.getElementById('selectShipperCarrito')?.value || '').trim();
+    const shipViaVal = shipViaRaw ? Number.parseInt(shipViaRaw, 10) : null;
+    if (shipViaRaw && (!Number.isInteger(shipViaVal) || shipViaVal <= 0)) {
+        mostrarAlerta('La paquetería seleccionada no es válida.', 'warning');
+        return;
+    }
+
+    const shipNameVal = (document.getElementById('shipNameCarrito')?.value || '').trim();
+    const shipAddressVal = (document.getElementById('shipAddressCarrito')?.value || '').trim();
+    const shipCityVal = (document.getElementById('shipCityCarrito')?.value || '').trim();
+    const shipRegionVal = (document.getElementById('shipRegionCarrito')?.value || '').trim();
+    const shipPostalCodeVal = (document.getElementById('shipPostalCodeCarrito')?.value || '').trim();
+    const shipCountryVal = (document.getElementById('shipCountryCarrito')?.value || '').trim();
+
+    if (shipNameVal.length > 40 || shipAddressVal.length > 60 || shipCityVal.length > 15 ||
+        shipRegionVal.length > 15 || shipPostalCodeVal.length > 10 || shipCountryVal.length > 15) {
+        mostrarAlerta('Revisa la longitud máxima de los campos de envío.', 'warning');
+        return;
+    }
+
+    const camposEnvio = [shipNameVal, shipAddressVal, shipCityVal, shipRegionVal, shipPostalCodeVal, shipCountryVal];
+    if (typeof contieneEmojis === 'function' && typeof contieneHtmlOPeligro === 'function') {
+        if (camposEnvio.some(val => contieneEmojis(val) || contieneHtmlOPeligro(val))) {
+            mostrarAlerta('Los campos de envío contienen caracteres o símbolos no permitidos.', 'warning');
+            return;
+        }
+    }
+
+    const detalles = itemsLista.map(item => ({
+        productId: item.productId,
+        quantity: item.quantity
+    }));
+
+    const payload = {
+        shipVia: shipViaVal,
+        shipName: shipNameVal || null,
+        shipAddress: shipAddressVal || null,
+        shipCity: shipCityVal || null,
+        shipRegion: shipRegionVal || null,
+        shipPostalCode: shipPostalCodeVal || null,
+        shipCountry: shipCountryVal || null,
+        detalles
+    };
+
+    if (esStaff(rolUsuarioActual)) {
+        const customerIdSel = (document.getElementById('selectClienteCarrito')?.value || '').trim().toUpperCase();
+        if (!/^[A-Z]{5}$/.test(customerIdSel)) {
+            mostrarAlerta('Selecciona un cliente activo para registrar la venta.', 'warning');
+            return;
+        }
+        payload.customerId = customerIdSel;
+    }
+
+    try {
+        const resp = await fetch(`${getApiBaseUrl()}/api/Orders`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify(payload)
+        });
+        ...
+        const pedidoCreado = await resp.json();
+        carritoItems.clear();
+        actualizarContadorCarrito();
+        renderizarCarritoModal();
+        document.getElementById('formCompraCarrito')?.reset();
+
+        if (modalCarritoInstance) {
+            modalCarritoInstance.hide();
+        }
+
+        mostrarAlerta(`Compra registrada correctamente (Pedido #${pedidoCreado.orderId}).`, 'success');
+        reiniciarYBuscar();
+    } catch {
+        mostrarAlerta('Error de conexión al enviar el pedido.', 'danger');
+    }
+}
+```
+Inicialización concurrente en `DOMContentLoaded` (`catalogo.js`, L764-769):
+```javascript
+await Promise.all([
+    cargarDatosClientePropioParaEnvio(),
+    cargarPaqueteriasParaCarrito(),
+    cargarClientesActivosParaCarrito()
+]);
+cargarSiguientePagina();
+```
+
+
+================================================================================
+5. POLÍTICA DE PRIVACIDAD: PRIVACIDAD.HTML
+================================================================================
+
+Archivo literal: Frontend/privacidad.html (Líneas 1-36):
+```html
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Política de Privacidad - Tienda Northwind</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet"
+        integrity="sha384-sRIl4kxILFvY47J16cr9ZwB07vP4J8+LH7qKQnuqkuIAvNWLzeN8tE5YBujZqJLB" crossorigin="anonymous">
+    <style>
+        body { background-color: #f2f6fc; }
+        .card-privacidad { max-width: 720px; border: 1px solid #dbeafe; border-radius: 12px; }
+        .titulo-azul { color: #1e3a5f; }
+    </style>
+</head>
+
+<body class="py-5 px-3">
+    <div class="card card-privacidad mx-auto shadow-sm">
+        <div class="card-body p-4">
+            <h1 class="h4 fw-bold titulo-azul mb-3">Política de Privacidad - Tienda Northwind</h1>
+            <p class="text-secondary small">Última actualización: diciembre de 2026</p>
+            <p>
+                Tienda Northwind utiliza la autenticación de Google únicamente para identificar tu cuenta mediante
+                tu <strong>nombre</strong> y <strong>correo electrónico</strong>, así como cookies técnicas de sesión
+                necesarias para mantener tu acceso y procesar pedidos dentro del sistema.
+            </p>
+            <p>
+                No compartimos, vendemos ni cedemos tus datos personales a terceros. Puedes solicitar la baja lógica
+                de tu cuenta de cliente comunicándote al correo de soporte de la plataforma.
+            </p>
+            <a href="login.html" class="btn btn-primary btn-sm mt-2">Volver al inicio de sesión</a>
+        </div>
+    </div>
+</body>
+
+</html>
+```
+¿POR QUÉ SE CREÓ? Para poder publicar la app en Google Auth Platform ("Público" -> "Publicar app") y permitir que cualquier cuenta de Google inicie sesión en `https://tiendanorthwind.lol`.
+
+
+================================================================================
+6. PREGUNTAS "A LA YUGULAR" DE ESTA SECCIÓN (Y CÓMO RESPONDERLAS)
+================================================================================
+
+P1: "¿Por qué en `catalogo.js` usaron `document.createDocumentFragment()` en `renderizarTarjetas`?"
+R: "En la línea 509 de `catalogo.js` creamos un `DocumentFragment` para construir en memoria las 18 tarjetas de cada página y hacer un único `catalogoProductos.appendChild(fragmento)` al final (línea 551), minimizando reflows del DOM frente a insertar 18 nodos uno por uno."
+
+P2: "¿Qué pasa si la pantalla es muy alta y las primeras 18 tarjetas no alcanzan a generar scrollbar?"
+R: "En `catalogo.js` líneas 590-592, dentro del callback `onFin`, revisamos `if (huboExito && hayMasPaginas && document.documentElement.scrollHeight <= window.innerHeight + 20)` y solicitamos automáticamente la página siguiente hasta llenar el viewport."
+
+P3: "¿Por qué `catalogo.js` guarda los productos en `const mapaProductos = new Map()`?"
+R: "Para evitar incrustar objetos JSON o strings dentro de atributos HTML `data-*`. Cada botón solo lleva `data-accion` y `data-id="${Number(producto.productId)}"`. Al hacer clic, la delegación en línea 721 busca `mapaProductos.get(id)`."
+
+P4: "¿Por qué en `login.js` resetean el reCAPTCHA siempre que falla el login (401/423)?"
+R: "Porque cada token de reCAPTCHA v2 es de un solo uso y caduca en `CaptchaService`. Sin llamar a `reiniciarRecaptcha()`, el siguiente intento reenviaría el token gastado."

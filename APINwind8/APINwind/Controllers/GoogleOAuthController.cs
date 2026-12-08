@@ -1,7 +1,9 @@
+using System.Threading.Tasks;
+using APINwind.Models;
+using APINwind.Services;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc;
-using System.Security.Claims;
-using System.Threading.Tasks;
+using Microsoft.AspNetCore.WebUtilities;
 
 namespace APINwind.Controllers
 {
@@ -9,75 +11,109 @@ namespace APINwind.Controllers
     [ApiController]
     public class GoogleOAuthController : ControllerBase
     {
-        // Inicia el flujo de login con Google y redirige al frontend
-        [HttpGet("google")]
-        public IActionResult GoogleLogin([FromQuery] string? returnUrl)
-        {
+        private readonly FrontendOriginOptions _frontendOrigins;
+        private readonly UsuarioCuentaService _cuentaService;
+        private readonly ICaptchaService _captchaService;
 
-            if (string.IsNullOrWhiteSpace(returnUrl))
-                returnUrl = "http://localhost:5500/";
+        public GoogleOAuthController(
+            FrontendOriginOptions frontendOrigins,
+            UsuarioCuentaService cuentaService,
+            ICaptchaService captchaService)
+        {
+            _frontendOrigins = frontendOrigins;
+            _cuentaService = cuentaService;
+            _captchaService = captchaService;
+        }
+
+        // Valida el captcha y la URL de retorno antes de redirigir a Google
+        [HttpGet("google")]
+        public async Task<IActionResult> GoogleLogin([FromQuery] string? returnUrl, [FromQuery] string? captchaToken)
+        {
+            var destinoSeguro = _frontendOrigins.ValidarReturnUrl(returnUrl)
+                ?? _frontendOrigins.DefaultLoginUrl;
+
+            var captchaValido = await _captchaService.ValidarTokenAsync(
+                captchaToken,
+                HttpContext.Connection.RemoteIpAddress?.ToString(),
+                HttpContext.RequestAborted);
+
+            if (!captchaValido)
+            {
+                var urlError = QueryHelpers.AddQueryString(
+                    destinoSeguro,
+                    "error",
+                    "Completa la verificación \"No soy un robot\" antes de continuar con Google.");
+                return Redirect(urlError);
+            }
 
             var properties = new AuthenticationProperties
             {
-                RedirectUri = returnUrl
+                RedirectUri = destinoSeguro
             };
 
             return Challenge(properties, "Google");
         }
 
-        // Verifica si la sesión sigue activa y devuelve los datos del usuario
+        // Devuelve los datos del usuario si la sesión sigue activa
         [HttpGet("response")]
-        public IActionResult GoogleResponse()
+        public async Task<IActionResult> GoogleResponse()
         {
-            var nombre = User.FindFirst(ClaimTypes.Name)?.Value;
-            var email = User.FindFirst(ClaimTypes.Email)?.Value;
-
-            if (string.IsNullOrEmpty(email))
+            var (usuario, errorResult) = await ObtenerUsuarioActivoOErrorAsync();
+            if (errorResult != null)
             {
-                return Unauthorized(new
-                {
-                    mensaje = "Aun no se inicia sesión con Google"
-                });
+                return errorResult;
             }
 
-            return Ok(new
-            {
-                nombre,
-                email
-            });
+            return Ok(await _cuentaService.ConstruirUsuarioActualAsync(usuario!));
         }
 
-        // Devuelve el nombre del usuario autenticado
         [HttpGet("usuario")]
         [HttpGet("nombre")]
-        public IActionResult ObtenerNombreUsuario()
+        public async Task<IActionResult> ObtenerNombreUsuario()
         {
-            var nombre = User.FindFirst(ClaimTypes.Name)?.Value;
-
-            if (string.IsNullOrEmpty(nombre))
+            var (usuario, errorResult) = await ObtenerUsuarioActivoOErrorAsync();
+            if (errorResult != null)
             {
-                return Unauthorized(new
-                {
-                    mensaje = "Aun no se inicia sesión con Google"
-                });
+                return errorResult;
             }
 
             return Ok(new
             {
-                nombre
+                nombre = usuario!.Nombre
             });
         }
 
-        // Cierra la sesión actual y elimina la cookie
+        // Cierra la sesión y redirige solo a una URL permitida
         [HttpGet("logout")]
         public async Task<IActionResult> Logout([FromQuery] string? returnUrl)
         {
             await HttpContext.SignOutAsync("cookie");
 
-            if (string.IsNullOrWhiteSpace(returnUrl))
-                returnUrl = "http://localhost:5500/login.html";
+            var destinoSeguro = _frontendOrigins.ValidarReturnUrl(returnUrl)
+                ?? _frontendOrigins.DefaultLoginUrl;
 
-            return Redirect(returnUrl);
+            return Redirect(destinoSeguro);
+        }
+
+        private async Task<(Usuario? Usuario, IActionResult? ErrorResult)> ObtenerUsuarioActivoOErrorAsync()
+        {
+            var usuario = await _cuentaService.ObtenerUsuarioDesdeClaimsAsync(User);
+            if (usuario == null)
+            {
+                return (null, Unauthorized(new
+                {
+                    mensaje = "No hay una sesión activa."
+                }));
+            }
+
+            var errorEstado = await _cuentaService.ValidarEstadoActivoAsync(usuario);
+            if (errorEstado != null)
+            {
+                await HttpContext.SignOutAsync("cookie");
+                return (null, StatusCode(403, new { mensaje = errorEstado }));
+            }
+
+            return (usuario, null);
         }
     }
 }
